@@ -80,7 +80,7 @@ const csvValue = (
   return csvSafe;
 };
 
-const serializeCsv = (
+export const serializeCsv = (
   rows: readonly ExportRow[],
 ): string => {
   if (rows.length === 0) return '';
@@ -97,7 +97,7 @@ const serializeCsv = (
   ].join('\n')}\n`;
 };
 
-const toSheetData = (
+export const toSheetData = (
   rows: readonly ExportRow[],
 ): SheetData => {
   if (rows.length === 0) {

@@ -46,6 +46,7 @@ export class DesktopExecutionService {
   constructor(
     private readonly executor:
       SharedCoreRunExecutor,
+    private readonly observeExecution?: (run_id: string) => Promise<() => Promise<void>>,
   ) {}
 
   isActive(
@@ -124,11 +125,13 @@ export class DesktopExecutionService {
       Promise<OrchestrationRunResult>;
 
     try {
-      operation =
-        this.executor
-          .runUntilBlocked(
-            run_id,
-          )
+      const execution = this.observeExecution
+        ? this.observeExecution(run_id).then(async accepted => {
+            const result = await this.executor.runUntilBlocked(run_id);
+            await accepted(); return result;
+          })
+        : this.executor.runUntilBlocked(run_id);
+      operation = execution
           .catch(
             (
               error: unknown,
@@ -207,19 +210,14 @@ export class DesktopExecutionService {
       Promise<OrchestrationRunResult>;
 
     try {
-      operation =
-        this.executor
-          .executeStartedAttempt(
-            run_id,
-            job_id,
-            attempt,
-          )
-          .then(() =>
-            this.executor
-              .runUntilBlocked(
-                run_id,
-              ),
-          )
+      const execution = this.observeExecution
+        ? this.observeExecution(run_id).then(async accepted => {
+            await this.executor.executeStartedAttempt(run_id, job_id, attempt);
+            const result = await this.executor.runUntilBlocked(run_id);
+            await accepted(); return result;
+          })
+        : this.executor.executeStartedAttempt(run_id, job_id, attempt).then(() => this.executor.runUntilBlocked(run_id));
+      operation = execution
           .catch(
             (
               error: unknown,

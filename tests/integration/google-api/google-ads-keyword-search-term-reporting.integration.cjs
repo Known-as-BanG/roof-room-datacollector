@@ -85,7 +85,6 @@ for (const field of [
   'metrics.conversions_value_per_cost',
   'metrics.search_impression_share',
   'metrics.search_exact_match_impression_share',
-  'metrics.search_budget_lost_impression_share',
   'metrics.search_rank_lost_impression_share',
   'metrics.search_click_share',
   'metrics.search_top_impression_share',
@@ -235,6 +234,7 @@ const searchTermRows = normalizeSearchTermPerformanceRows([
     searchTermView: { searchTerm: 'buy ficus', status: 'NONE' },
     campaign: { id: '101', name: 'Search Campaign', advertisingChannelType: 'SEARCH' },
     adGroup: { id: '201', name: 'Ficus' },
+    customer: { currencyCode: 'TRY' },
     segments: {
       keyword: {
         adGroupCriterion: 'customers/123/adGroupCriteria/201~301',
@@ -259,6 +259,7 @@ const searchTermRows = normalizeSearchTermPerformanceRows([
   },
 ]);
 assert.deepEqual(searchTermRows[0], {
+  currency_code: 'TRY',
   search_term: 'buy ficus',
   campaign_id: '101',
   campaign_name: 'Search Campaign',
@@ -333,6 +334,62 @@ assert.throws(
     metrics: { clicks: 'not-a-number' },
   }]),
   /metrics.clicks/u,
+);
+
+// Native REMOVED keyword criteria are returned without serving status, bids or quality objects.
+// Only that absence is legitimate; every other keyword row keeps the strict serving-status requirement.
+const removedKeywordCriterion = {
+  resourceName: 'customers/1357924680/adGroupCriteria/200611712338~13559636',
+  criterionId: '13559636',
+  keyword: { text: 'bonsai', matchType: 'EXACT' },
+  status: 'REMOVED',
+  primaryStatus: 'REMOVED',
+  negative: false,
+};
+const removedKeywordRow = (criterion) => ({
+  campaign: { id: '24178236892', name: 'BM_TR_SEARCH_C1_PRODUCT_CORE', advertisingChannelType: 'SEARCH' },
+  adGroup: { id: '200611712338', name: 'C1_AG_TEST_P_Bonsai_Generic' },
+  adGroupCriterion: criterion,
+  segments: { date: '2026-10-20' },
+  metrics: {
+    impressions: '7',
+    clicks: '0',
+    ctr: 0,
+    costMicros: '0',
+    conversions: 0,
+    conversionsValue: 0,
+    allConversions: 0,
+    allConversionsValue: 0,
+    searchImpressionShare: 0.3157894736842105,
+    searchExactMatchImpressionShare: 0.3157894736842105,
+    searchRankLostImpressionShare: 0.6842105263157895,
+    searchTopImpressionShare: 0.0999,
+    searchAbsoluteTopImpressionShare: 0.0999,
+    topImpressionPercentage: 0.16666666666666666,
+    absoluteTopImpressionPercentage: 0,
+  },
+});
+const [removedRow] = normalizeKeywordPerformanceRows([removedKeywordRow(removedKeywordCriterion)]);
+assert.equal(removedRow.criterion_status, 'REMOVED');
+assert.equal(removedRow.criterion_primary_status, 'REMOVED');
+assert.equal(removedRow.system_serving_status, null,
+  'An absent serving status for a native REMOVED criterion stays missing, never fabricated');
+assert.equal(removedRow.cpc_bid_micros, null);
+assert.equal(removedRow.effective_cpc_bid_micros, null);
+assert.equal(removedRow.quality_score, null);
+assert.equal(removedRow.impressions, 7);
+assert.equal(removedRow.conversions, 0, 'Native zero conversions remain explicit zeros');
+assert.throws(
+  () => normalizeKeywordPerformanceRows([removedKeywordRow({ ...removedKeywordCriterion, systemServingStatus: '' })]),
+  /systemServingStatus/u,
+  'A present but empty serving status is still rejected for REMOVED criteria',
+);
+assert.throws(
+  () => normalizeKeywordPerformanceRows([removedKeywordRow({
+    ...removedKeywordCriterion, status: 'ENABLED', primaryStatus: 'ELIGIBLE',
+  })]),
+  /systemServingStatus/u,
+  'A non-removed keyword without serving status is still rejected',
 );
 
 (async () => {

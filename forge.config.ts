@@ -22,7 +22,9 @@ const shouldIgnorePackagedPath = (file: string): boolean => {
 };
 
 const localMacSignOptions = {
-  identity: '-',
+  // Ad-hoc ('-') by default. A stable local identity (ROOFROOM_MAC_SIGN_IDENTITY) keeps the macOS keychain
+  // "Always Allow" grant for the credential key across rebuilds of the installed app.
+  identity: process.env.ROOFROOM_MAC_SIGN_IDENTITY ?? '-',
   identityValidation: false,
   continueOnError: false,
   optionsForFile: () => ({

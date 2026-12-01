@@ -1,0 +1,691 @@
+[
+  {
+    "name": "Bitkimark-Blog Finalize",
+    "configuration": {
+      "sources": {
+        "google-ads-search-terms": {
+          "included": true,
+          "customer_id": "1234567890",
+          "task_id": "google-ads-search-terms-30-days",
+          "date_policy": "TODAY_MINUS_30_TO_YESTERDAY"
+        },
+        "google-search-console-query-page": {
+          "included": true,
+          "task_id": "gsc-finalized-current-28-days",
+          "site_url": "https://bitkimark.com"
+        },
+        "google-keyword-planner": {
+          "included": false,
+          "task_id": "keyword-planner-historical-metrics",
+          "customer_id": "1234567890",
+          "dataset_type": "KEYWORD_HISTORICAL_METRICS",
+          "groups": [
+            {
+              "group_id": "KWP-FICUS",
+              "group_name": "CANDIDATE \u2014 KWP-FICUS",
+              "keywords": [
+                "ficus",
+                "ficus \u00e7e\u015fitleri",
+                "ficus t\u00fcrleri",
+                "ficus bak\u0131m\u0131",
+                "ficus benjamin",
+                "ficus benjamina",
+                "benjamin \u00e7i\u00e7e\u011fi",
+                "a\u011flayan incir",
+                "a\u011flayan incir a\u011fac\u0131",
+                "ficus lyrata",
+                "keman yaprakl\u0131 kau\u00e7uk",
+                "keman yaprakl\u0131 kau\u00e7uk \u00e7i\u00e7e\u011fi",
+                "ficus elastica",
+                "kau\u00e7uk \u00e7i\u00e7e\u011fi",
+                "kau\u00e7uk bitkisi",
+                "kau\u00e7uk a\u011fac\u0131",
+                "ficus ginseng",
+                "ficus microcarpa",
+                "ficus yaprak d\u00f6k\u00fcyor",
+                "ficus yapraklar\u0131 neden sarar\u0131r",
+                "ficus sulama",
+                "ficus \u0131\u015f\u0131k ihtiyac\u0131",
+                "ficus i\u00e7in saks\u0131",
+                "ficus fiyatlar\u0131",
+                "ficus sat\u0131n al"
+              ]
+            },
+            {
+              "group_id": "KWP-PASA",
+              "group_name": "CANDIDATE \u2014 KWP-PASA",
+              "keywords": [
+                "pa\u015fa k\u0131l\u0131c\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 \u00e7i\u00e7e\u011fi",
+                "pa\u015fa k\u0131l\u0131c\u0131 bitkisi",
+                "sansevieria",
+                "sanseverya",
+                "sansevieria trifasciata",
+                "dracaena trifasciata",
+                "k\u0131l\u0131\u00e7 \u00e7i\u00e7e\u011fi",
+                "peygamber k\u0131l\u0131c\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 bak\u0131m\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 sulama",
+                "pa\u015fa k\u0131l\u0131c\u0131 ne kadar sulan\u0131r",
+                "pa\u015fa k\u0131l\u0131c\u0131 \u0131\u015f\u0131k",
+                "pa\u015fa k\u0131l\u0131c\u0131 topra\u011f\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 saks\u0131s\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 \u00e7o\u011faltma",
+                "pa\u015fa k\u0131l\u0131c\u0131 budama",
+                "pa\u015fa k\u0131l\u0131c\u0131 yaprak sararmas\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 \u00e7i\u00e7ek a\u00e7ar m\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 fiyat",
+                "pa\u015fa k\u0131l\u0131c\u0131 fiyatlar\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 sat\u0131n al",
+                "sansevieria bak\u0131m\u0131"
+              ]
+            },
+            {
+              "group_id": "KWP-OFFICE",
+              "group_name": "CANDIDATE \u2014 KWP-OFFICE",
+              "keywords": [
+                "ofis bitkileri",
+                "ofis bitkisi",
+                "ofis \u00e7i\u00e7e\u011fi",
+                "ofis i\u00e7in bitki",
+                "ofis i\u00e7in \u00e7i\u00e7ek",
+                "ofis bitkileri isimleri",
+                "bak\u0131m\u0131 kolay ofis bitkileri",
+                "dayan\u0131kl\u0131 ofis bitkileri",
+                "az \u0131\u015f\u0131k isteyen ofis bitkileri",
+                "g\u00fcne\u015f istemeyen ofis bitkileri",
+                "masa bitkileri",
+                "masa bitkisi",
+                "masa\u00fcst\u00fc bitkileri",
+                "k\u00fc\u00e7\u00fck ofis bitkileri",
+                "b\u00fcy\u00fck ofis bitkileri",
+                "salon ve ofis bitkileri",
+                "ev ve ofis bitkileri",
+                "zeze bitkisi",
+                "zamia",
+                "zamioculcas",
+                "pa\u015fa k\u0131l\u0131c\u0131",
+                "dracaena",
+                "areka palmiyesi"
+              ]
+            }
+          ]
+        },
+        "ikas-products": {
+          "included": true,
+          "task_id": "ikas-products-import",
+          "file_path": null,
+          "saved_snapshot": {
+            "workspace_id": "ws",
+            "source_id": "ikas-products",
+            "run_id": "synthetic-run_id",
+            "job_id": "synthetic-job_id",
+            "artifact_id": "synthetic-artifact_id",
+            "attempt_id": "synthetic-attempt_id",
+            "validation_id": "synthetic-validation_id",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "byte_size": 4429713,
+            "filename": "ikas-urunler.xlsx",
+            "imported_at": "2026-10-25T08:59:47.805Z"
+          }
+        },
+        "bitkimark-sitemap": {
+          "included": true,
+          "task_id": "bitkimark-sitemap",
+          "sitemaps": [
+            {
+              "requested_url": "https://bitkimark.com/sitemap.xml",
+              "parent_sitemap_url": null
+            }
+          ]
+        },
+        "serpapi": {
+          "included": false,
+          "task_id": "serpapi-serp-snapshot",
+          "queries": [
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-001",
+              "query": "ficus \u00e7e\u015fitleri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-002",
+              "query": "ficus t\u00fcrleri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-003",
+              "query": "ficus bak\u0131m\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-004",
+              "query": "ficus benjamin"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-005",
+              "query": "benjamin \u00e7i\u00e7e\u011fi"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-006",
+              "query": "ficus lyrata"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-007",
+              "query": "kau\u00e7uk \u00e7i\u00e7e\u011fi"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-008",
+              "query": "ficus elastica"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-009",
+              "query": "keman yaprakl\u0131 kau\u00e7uk"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-010",
+              "query": "ficus yaprak d\u00f6k\u00fcyor"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-ficus-011",
+              "query": "ficus yapraklar\u0131 neden sarar\u0131r"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-001",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-002",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 bak\u0131m\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-003",
+              "query": "sansevieria bak\u0131m\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-004",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 sulama"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-005",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 \u00e7o\u011faltma"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-006",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 \u00e7i\u00e7ek a\u00e7ar m\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-007",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 yapraklar\u0131 sarar\u0131yor"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-008",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 i\u00e7in saks\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-pasa-009",
+              "query": "pa\u015fa k\u0131l\u0131c\u0131 fiyatlar\u0131"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-001",
+              "query": "ofis bitkileri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-002",
+              "query": "ofis i\u00e7in bitki"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-003",
+              "query": "bak\u0131m\u0131 kolay ofis bitkileri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-004",
+              "query": "az \u0131\u015f\u0131k isteyen ofis bitkileri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-005",
+              "query": "dayan\u0131kl\u0131 ofis bitkileri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-006",
+              "query": "masa\u00fcst\u00fc bitkileri"
+            },
+            {
+              "job_key": "NEW_FOR_FINALIZE.blog-office-007",
+              "query": "ofis bitkileri isimleri"
+            }
+          ]
+        },
+        "google-analytics-4": {
+          "included": true,
+          "task_id": "google-analytics-4",
+          "property_id": "123456789",
+          "time_zone": "Europe/Istanbul",
+          "start_date": "2026-09-28",
+          "end_date": "2026-10-25",
+          "datasets": [
+            "GA4_CONTENT_PERFORMANCE"
+          ]
+        },
+        "google-trends": {
+          "included": false,
+          "task_id": "google-trends-interest-over-time",
+          "date_policy": "TODAY_MINUS_24_CALENDAR_MONTHS_TO_YESTERDAY",
+          "dataset_type": "INTEREST_OVER_TIME",
+          "query_group_ids": [],
+          "query_groups": [
+            {
+              "query_group_id": "GT-FICUS-01",
+              "query_group_name": "CANDIDATE \u2014 GT-FICUS-01",
+              "queries": [
+                "ficus",
+                "ficus benjamin",
+                "benjamin \u00e7i\u00e7e\u011fi",
+                "kau\u00e7uk \u00e7i\u00e7e\u011fi",
+                "ficus lyrata"
+              ]
+            },
+            {
+              "query_group_id": "GT-FICUS-02",
+              "query_group_name": "CANDIDATE \u2014 GT-FICUS-02",
+              "queries": [
+                "kau\u00e7uk \u00e7i\u00e7e\u011fi",
+                "kau\u00e7uk bitkisi",
+                "ficus elastica",
+                "keman yaprakl\u0131 kau\u00e7uk",
+                "ficus lyrata"
+              ]
+            },
+            {
+              "query_group_id": "GT-PASA-01",
+              "query_group_name": "CANDIDATE \u2014 GT-PASA-01",
+              "queries": [
+                "pa\u015fa k\u0131l\u0131c\u0131",
+                "sansevieria",
+                "sanseverya",
+                "k\u0131l\u0131\u00e7 \u00e7i\u00e7e\u011fi",
+                "peygamber k\u0131l\u0131c\u0131"
+              ]
+            },
+            {
+              "query_group_id": "GT-PASA-02",
+              "query_group_name": "CANDIDATE \u2014 GT-PASA-02",
+              "queries": [
+                "pa\u015fa k\u0131l\u0131c\u0131 bak\u0131m\u0131",
+                "sansevieria bak\u0131m\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131 sulama",
+                "pa\u015fa k\u0131l\u0131c\u0131 \u00e7o\u011faltma",
+                "pa\u015fa k\u0131l\u0131c\u0131 \u00e7i\u00e7ek a\u00e7ar m\u0131"
+              ]
+            },
+            {
+              "query_group_id": "GT-OFFICE-01",
+              "query_group_name": "CANDIDATE \u2014 GT-OFFICE-01",
+              "queries": [
+                "ofis bitkileri",
+                "ofis bitkisi",
+                "ofis \u00e7i\u00e7e\u011fi",
+                "ofis i\u00e7in bitki",
+                "masa bitkileri"
+              ]
+            },
+            {
+              "query_group_id": "GT-OFFICE-02",
+              "query_group_name": "CANDIDATE \u2014 GT-OFFICE-02",
+              "queries": [
+                "zeze bitkisi",
+                "zamioculcas",
+                "pa\u015fa k\u0131l\u0131c\u0131",
+                "dracaena",
+                "areka palmiyesi"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "Bitkimark-Ads Finalize",
+    "configuration": {
+      "sources": {
+        "google-ads-search-reporting": {
+          "included": true,
+          "customer_id": "1234567890",
+          "datasets": [
+            "CAMPAIGN_PERFORMANCE",
+            "AD_GROUP_PERFORMANCE",
+            "KEYWORD_PERFORMANCE",
+            "SEARCH_TERMS",
+            "AD_PERFORMANCE",
+            "RSA_ASSET_PERFORMANCE"
+          ],
+          "requested_date_start": "2026-09-26",
+          "requested_date_end": "2026-10-25"
+        },
+        "google-ads-configuration": {
+          "included": true,
+          "customer_id": "1234567890",
+          "datasets": [
+            "CAMPAIGN_NEGATIVE_KEYWORDS",
+            "AD_GROUP_NEGATIVE_KEYWORDS",
+            "SHARED_NEGATIVE_KEYWORDS",
+            "CAMPAIGN_NEGATIVE_KEYWORD_LISTS",
+            "ACCOUNT_NEGATIVE_KEYWORD_LISTS",
+            "CONVERSION_ACTIONS",
+            "CUSTOMER_CONVERSION_GOALS",
+            "CONVERSION_GOAL_CAMPAIGN_CONFIGS",
+            "CAMPAIGN_CONVERSION_GOALS",
+            "CUSTOM_CONVERSION_GOALS",
+            "CUSTOMER_CONVERSION_TRACKING_SETTINGS",
+            "CAMPAIGN_SETTINGS",
+            "CAMPAIGN_BUDGETS",
+            "CAMPAIGN_TARGETING_CRITERIA"
+          ]
+        },
+        "google-ads-search-terms": {
+          "included": true,
+          "customer_id": "1234567890",
+          "tasks": [
+            {
+              "task_id": "google-ads-search-terms-7-days",
+              "date_policy": "TODAY_MINUS_7_TO_YESTERDAY"
+            },
+            {
+              "task_id": "google-ads-search-terms-30-days",
+              "date_policy": "TODAY_MINUS_30_TO_YESTERDAY"
+            }
+          ]
+        },
+        "google-ads-change-history": {
+          "included": true,
+          "customer_id": "1234567890",
+          "dataset_type": "CHANGE_HISTORY",
+          "date_policy": "TODAY_MINUS_30_TO_YESTERDAY",
+          "requested_date_start": null,
+          "requested_date_end": null
+        },
+        "google-keyword-planner": {
+          "included": true,
+          "task_id": "keyword-planner-historical-metrics",
+          "customer_id": "1234567890",
+          "dataset_type": "KEYWORD_HISTORICAL_METRICS",
+          "groups": [
+            {
+              "group_id": "BITKIMARK-ADS-KWP189",
+              "group_name": "Ads Appendix A1 + A2 \u2014 189 ordered terms",
+              "keywords": [
+                "antoryum",
+                "areka palmiyesi",
+                "bar\u0131\u015f \u00e7i\u00e7e\u011fi",
+                "bitki",
+                "canl\u0131 \u00e7i\u00e7ek",
+                "deve taban\u0131",
+                "difenbahya",
+                "kau\u00e7uk \u00e7i\u00e7e\u011fi",
+                "para a\u011fac\u0131",
+                "pa\u015fa k\u0131l\u0131c\u0131",
+                "saks\u0131 \u00e7i\u00e7ekleri",
+                "saks\u0131 \u00e7i\u00e7e\u011fi",
+                "salon \u00e7i\u00e7ekleri",
+                "salon \u00e7i\u00e7e\u011fi",
+                "starli\u00e7e",
+                "yuka \u00e7i\u00e7e\u011fi",
+                "areka",
+                "benjamin \u00e7i\u00e7e\u011fi",
+                "bitki \u00e7e\u015fitleri",
+                "b\u00fcy\u00fck saks\u0131 \u00e7i\u00e7e\u011fi",
+                "b\u00fcy\u00fck salon \u00e7i\u00e7e\u011fi",
+                "calathea",
+                "cennet ku\u015fu \u00e7i\u00e7e\u011fi",
+                "deve taban\u0131 \u00e7i\u00e7e\u011fi",
+                "dracaena",
+                "dracaena marginata",
+                "dracena",
+                "ev bitkileri",
+                "ev bitkisi",
+                "ev \u00e7i\u00e7ekleri",
+                "ev \u00e7i\u00e7e\u011fi",
+                "ev \u00e7i\u00e7e\u011fi \u00e7e\u015fitleri",
+                "ficus",
+                "ficus benjamin",
+                "i\u00e7 mekan bitkisi",
+                "kau\u00e7uk bitkisi",
+                "masa \u00e7i\u00e7e\u011fi",
+                "monstera",
+                "monstera deliciosa",
+                "pachira",
+                "saks\u0131 bitkileri",
+                "saks\u0131l\u0131 bitki",
+                "salon bitkileri",
+                "salon bitkisi",
+                "salon palmiyesi",
+                "salon \u00e7i\u00e7e\u011fi \u00e7e\u015fitleri",
+                "sansevieria",
+                "starli\u00e7e \u00e7i\u00e7e\u011fi",
+                "s\u00fcs bitkisi",
+                "yelken \u00e7i\u00e7e\u011fi",
+                "yucca",
+                "zamia",
+                "zamioculcas",
+                "banyo bitkileri",
+                "bitki sat\u0131n al",
+                "bitki sat\u0131\u015f\u0131",
+                "b\u00fcy\u00fck bitki",
+                "b\u00fcy\u00fck salon bitkileri",
+                "b\u00fcy\u00fck yaprakl\u0131 bitkiler",
+                "canl\u0131 bitki",
+                "dekoratif bitki",
+                "ev bitkisi \u00e7e\u015fitleri",
+                "geni\u015f yaprakl\u0131 bitkiler",
+                "g\u00f6lge seven bitkiler",
+                "g\u00fcne\u015f istemeyen bitkiler",
+                "i\u00e7 mekan \u00e7i\u00e7e\u011fi",
+                "karanl\u0131kta yeti\u015fen bitkiler",
+                "k\u00fc\u00e7\u00fck bitki",
+                "k\u00fc\u00e7\u00fck saks\u0131 \u00e7i\u00e7e\u011fi",
+                "ofis bitkileri",
+                "ofis bitkisi",
+                "ofis \u00e7i\u00e7e\u011fi",
+                "salon bitkisi \u00e7e\u015fitleri",
+                "strelitzia",
+                "strelitzia nicolai",
+                "tropikal bitki",
+                "yatak odas\u0131 bitkileri",
+                "ye\u015fil bitki",
+                "ye\u015fil salon bitkileri",
+                "zeze bitkisi",
+                "az su isteyen bitkiler",
+                "az \u0131\u015f\u0131k isteyen bitkiler",
+                "bak\u0131m\u0131 kolay bitkiler",
+                "bak\u0131m\u0131 kolay ev bitkileri",
+                "bak\u0131m\u0131 kolay salon bitkileri",
+                "bak\u0131m\u0131 kolay salon \u00e7i\u00e7ekleri",
+                "bitki fiyatlar\u0131",
+                "bitki ma\u011fazas\u0131",
+                "bitki seti",
+                "bitki sipari\u015fi",
+                "bitki sitesi",
+                "b\u00fcy\u00fck i\u00e7 mekan bitkileri",
+                "b\u00fcy\u00fck saks\u0131 bitkisi",
+                "b\u00fcy\u00fck yaprakl\u0131 salon bitkisi",
+                "canl\u0131 bitki fiyatlar\u0131",
+                "canl\u0131 bitki sat\u0131n al",
+                "canl\u0131 bitki sat\u0131\u015f\u0131",
+                "canl\u0131 bitki sipari\u015fi",
+                "dayan\u0131kl\u0131 ev bitkileri",
+                "dayan\u0131kl\u0131 salon bitkileri",
+                "ev bitkisi sat\u0131n al",
+                "ev i\u00e7in bitki",
+                "ev i\u00e7in \u00e7i\u00e7ek",
+                "g\u00fcne\u015f sevmeyen bitkiler",
+                "hediye bitki",
+                "i\u00e7 mekan bitkisi sat\u0131n al",
+                "masa bitkileri",
+                "masa bitkisi",
+                "masa\u00fcst\u00fc bitkileri",
+                "mini bitki",
+                "mutfak bitkileri",
+                "ofis i\u00e7in bitki",
+                "online bitki",
+                "online bitki sipari\u015fi",
+                "oturma odas\u0131 bitkileri",
+                "salon bitkisi fiyatlar\u0131",
+                "salon bitkisi sat\u0131n al",
+                "salon i\u00e7in bitki",
+                "salon i\u00e7in \u00e7i\u00e7ek",
+                "susuzlu\u011fa dayan\u0131kl\u0131 bitkiler",
+                "tropikal salon bitkileri",
+                "uzun salon bitkisi",
+                "\u0131\u015f\u0131k istemeyen bitkiler",
+                "az bak\u0131m isteyen bitkiler",
+                "boylu salon bitkisi",
+                "b\u00fcy\u00fck boy bitki",
+                "internetten bitki",
+                "internetten bitki sat\u0131n al",
+                "i\u00e7 mekan bitkisi fiyatlar\u0131",
+                "i\u00e7 mekan bitkisi \u00e7e\u015fitleri",
+                "i\u015f yeri bitkileri",
+                "kolay bak\u0131ml\u0131 bitkiler",
+                "mini saks\u0131 bitkisi",
+                "ofis bitkisi sat\u0131n al",
+                "online bitki ma\u011fazas\u0131",
+                "saks\u0131l\u0131 bitki fiyatlar\u0131",
+                "saks\u0131l\u0131 bitki sat\u0131n al",
+                "saks\u0131l\u0131 bitki sat\u0131\u015f\u0131",
+                "saks\u0131l\u0131 bitki sipari\u015fi",
+                "yeni ba\u015flayanlar i\u00e7in bitki",
+                "\u00e7al\u0131\u015fma masas\u0131 bitkisi",
+                "3'l\u00fc bitki seti",
+                "areka bak\u0131m\u0131",
+                "areka palmiyesi fiyat",
+                "areka \u00e7i\u00e7e\u011fi",
+                "avize \u00e7i\u00e7e\u011fi",
+                "bah\u00e7e saks\u0131 bitkileri",
+                "balkon bitkileri",
+                "balkon \u00e7i\u00e7ekleri",
+                "bitki besini",
+                "bitki topra\u011f\u0131",
+                "b\u00fcy\u00fck i\u00e7 mekan bitkisi",
+                "b\u00fcy\u00fck salon bitkisi",
+                "canl\u0131 bitki hediye",
+                "dekoratif saks\u0131",
+                "dracena \u00e7i\u00e7e\u011fi",
+                "dypsis lutescens",
+                "d\u0131\u015f mekan bitkileri",
+                "evcil hayvan dostu bitkiler",
+                "ficus elastica",
+                "hava temizleyen bitkiler",
+                "hava temizleyen salon bitkileri",
+                "havay\u0131 temizleyen bitkiler",
+                "huzur veren bitkiler",
+                "i\u00e7 mekan bitkileri",
+                "kedi dostu bitkiler",
+                "kediler i\u00e7in g\u00fcvenli bitkiler",
+                "kediye zarars\u0131z bitkiler",
+                "kolay bak\u0131lan bitkiler",
+                "k\u00f6pe\u011fe zarars\u0131z bitkiler",
+                "marginata",
+                "monstera adansonii",
+                "monstera bak\u0131m\u0131",
+                "monstera fiyat",
+                "monstera sat\u0131n al",
+                "oksijen veren bitkiler",
+                "plastik saks\u0131",
+                "saks\u0131",
+                "salon bitki seti",
+                "salon bitkisi bak\u0131m\u0131",
+                "starli\u00e7e bak\u0131m\u0131",
+                "starli\u00e7e fiyat",
+                "starli\u00e7e sat\u0131n al",
+                "teras bitkileri",
+                "yucca elephantipes",
+                "yuka",
+                "zamia bak\u0131m\u0131",
+                "zamioculcas zamiifolia",
+                "zeze"
+              ]
+            }
+          ]
+        },
+        "google-trends": {
+          "included": false,
+          "task_id": "google-trends-interest-over-time",
+          "date_policy": "TODAY_MINUS_24_CALENDAR_MONTHS_TO_YESTERDAY",
+          "dataset_type": "INTEREST_OVER_TIME",
+          "query_group_ids": [],
+          "query_groups": [
+            {
+              "query_group_id": "GT01",
+              "query_group_name": "Kategori dili",
+              "queries": [
+                "saks\u0131 \u00e7i\u00e7e\u011fi",
+                "salon \u00e7i\u00e7e\u011fi",
+                "salon bitkisi",
+                "ev bitkisi",
+                "saks\u0131l\u0131 bitki"
+              ]
+            },
+            {
+              "query_group_id": "GT02",
+              "query_group_name": "Temel t\u00fcrler",
+              "queries": [
+                "starli\u00e7e",
+                "deve taban\u0131",
+                "antoryum",
+                "pa\u015fa k\u0131l\u0131c\u0131",
+                "para a\u011fac\u0131"
+              ]
+            },
+            {
+              "query_group_id": "GT03",
+              "query_group_name": "T\u00fcr ad\u0131 varyantlar\u0131",
+              "queries": [
+                "starli\u00e7e",
+                "deve taban\u0131",
+                "monstera",
+                "cennet ku\u015fu \u00e7i\u00e7e\u011fi",
+                "strelitzia"
+              ]
+            },
+            {
+              "query_group_id": "GT04",
+              "query_group_name": "Yucca / Ficus",
+              "queries": [
+                "yucca",
+                "ficus",
+                "kau\u00e7uk \u00e7i\u00e7e\u011fi",
+                "yuka \u00e7i\u00e7e\u011fi",
+                "kau\u00e7uk bitkisi"
+              ]
+            },
+            {
+              "query_group_id": "GT05",
+              "query_group_name": "Mek\u00e2n / ihtiya\u00e7",
+              "queries": [
+                "b\u00fcy\u00fck salon bitkileri",
+                "g\u00f6lge seven bitkiler",
+                "yatak odas\u0131 bitkileri",
+                "ofis bitkileri",
+                "banyo bitkileri"
+              ]
+            }
+          ]
+        },
+        "google-analytics-4": {
+          "included": true,
+          "task_id": "google-analytics-4",
+          "property_id": "123456789",
+          "time_zone": "Europe/Istanbul",
+          "start_date": "2026-09-26",
+          "end_date": "2026-10-25",
+          "datasets": [
+            "GA4_PAID_FUNNEL"
+          ]
+        },
+        "google-search-console-query-page": {
+          "included": true,
+          "task_id": "gsc-finalized-current-28-days",
+          "site_url": "https://bitkimark.com"
+        }
+      }
+    }
+  }
+]

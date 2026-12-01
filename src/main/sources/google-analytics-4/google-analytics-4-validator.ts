@@ -6,9 +6,12 @@ import type {
   ValidatedDatasetMetadata,
 } from '../../../shared/collection';
 import {
-  GA4_DATASET_TYPES,
   GA4_PAID_FUNNEL_SESSION_FILTER,
+  GA4_SOURCE_DATASET_TYPES,
   GOOGLE_ANALYTICS_4_SOURCE_ID,
+  isGoogleAnalytics4PaidFunnelDataset,
+  type GoogleAnalytics4BatchedContentBundle,
+  type GoogleAnalytics4RawPage,
   type GoogleAnalytics4DatasetType,
   type GoogleAnalytics4RawBundle,
   type GoogleAnalytics4RequestContext,
@@ -17,36 +20,14 @@ import {
   normalizeGoogleAnalytics4Rows,
 } from './google-analytics-4-parser';
 
+import { CONTENT_DIMENSIONS, CONTENT_METRIC_SCHEMAS, partitionContentMetrics } from './google-analytics-4-content-contract';
+
 type FailureStatus =
   | 'INVALID_SCHEMA'
   | 'ERROR_NOT_DATA'
   | 'QUERY_MISMATCH';
 
 const PAGE_LIMIT = 250_000;
-
-const CONTENT_DIMENSIONS = [
-  { name: 'landingPage' },
-] as const;
-
-const CONTENT_METRICS = [
-  { name: 'activeUsers', type: 'TYPE_INTEGER' },
-  { name: 'sessions', type: 'TYPE_INTEGER' },
-  { name: 'engagedSessions', type: 'TYPE_INTEGER' },
-  { name: 'engagementRate', type: 'TYPE_FLOAT' },
-  { name: 'keyEvents', type: 'TYPE_FLOAT' },
-  { name: 'itemViewEvents', type: 'TYPE_INTEGER' },
-  { name: 'addToCarts', type: 'TYPE_INTEGER' },
-  { name: 'checkouts', type: 'TYPE_INTEGER' },
-  { name: 'ecommercePurchases', type: 'TYPE_INTEGER' },
-  { name: 'transactions', type: 'TYPE_INTEGER' },
-  { name: 'purchaseRevenue', type: 'TYPE_CURRENCY' },
-] as const;
-
-const CONTENT_METRICS_V2 = [
-  ...CONTENT_METRICS,
-  { name: 'totalUsers', type: 'TYPE_INTEGER' },
-  { name: 'userEngagementDuration', type: 'TYPE_SECONDS' },
-] as const;
 
 const PAID_DIMENSIONS = [
   { name: 'date' },
@@ -68,6 +49,40 @@ const PAID_METRICS = [
   { name: 'transactions', type: 'TYPE_INTEGER' },
   { name: 'totalPurchasers', type: 'TYPE_INTEGER' },
   { name: 'purchaseRevenue', type: 'TYPE_CURRENCY' },
+] as const;
+
+// Funnel grain: accepted metrics with landing/device and native Ads identity; header order mirrors the request exactly.
+const PAID_V2_DIMENSIONS = [
+  { name: 'date' },
+  { name: 'sessionSource' },
+  { name: 'sessionMedium' },
+  { name: 'sessionCampaignId' },
+  { name: 'landingPage' },
+  { name: 'deviceCategory' },
+  { name: 'sessionGoogleAdsCustomerId' },
+  { name: 'sessionGoogleAdsCampaignId' },
+  { name: 'sessionGoogleAdsCampaignType' },
+] as const;
+
+const PAID_V2_METRICS = PAID_METRICS;
+
+// Campaign grain: session campaign name with native Ads identity plus user metrics; a separate native request and dataset.
+const PAID_V2_CAMPAIGN_ENGAGEMENT_DIMENSIONS = [
+  { name: 'date' },
+  { name: 'sessionSource' },
+  { name: 'sessionMedium' },
+  { name: 'sessionCampaignId' },
+  { name: 'sessionCampaignName' },
+  { name: 'sessionGoogleAdsCustomerId' },
+  { name: 'sessionGoogleAdsCampaignId' },
+  { name: 'sessionGoogleAdsCampaignType' },
+] as const;
+
+const PAID_V2_CAMPAIGN_ENGAGEMENT_METRICS = [
+  { name: 'sessions', type: 'TYPE_INTEGER' },
+  { name: 'engagedSessions', type: 'TYPE_INTEGER' },
+  { name: 'totalUsers', type: 'TYPE_INTEGER' },
+  { name: 'engagementRate', type: 'TYPE_FLOAT' },
 ] as const;
 
 const failure = (
@@ -112,7 +127,7 @@ const isDatasetType = (
   value: unknown,
 ): value is GoogleAnalytics4DatasetType => (
   typeof value === 'string'
-  && (GA4_DATASET_TYPES as readonly string[]).includes(value)
+  && (GA4_SOURCE_DATASET_TYPES as readonly string[]).includes(value)
 );
 
 const requireIsoDate = (
@@ -156,7 +171,7 @@ export const requireJobContext = (
   const datasetType = value.dataset_type;
 
   const allowedKeys = new Set(
-    datasetType === 'GA4_PAID_FUNNEL'
+    isGoogleAnalytics4PaidFunnelDataset(datasetType)
       ? [
           'dataset_type',
           'start_date',
@@ -206,7 +221,7 @@ export const requireJobContext = (
     );
   }
 
-  if (datasetType === 'GA4_PAID_FUNNEL') {
+  if (isGoogleAnalytics4PaidFunnelDataset(datasetType)) {
     const sessionFilter = value.session_filter;
 
     if (
@@ -243,25 +258,40 @@ export const requireJobContext = (
 const expectedHeaders = (
   datasetType: GoogleAnalytics4DatasetType,
   bundleVersion: 1 | 2,
-) => (
-  datasetType === 'GA4_CONTENT_PERFORMANCE'
-    ? {
-        dimensions: CONTENT_DIMENSIONS,
-        metrics: bundleVersion === 2 ? CONTENT_METRICS_V2 : CONTENT_METRICS,
-      }
-    : {
-        dimensions: PAID_DIMENSIONS,
-        metrics: PAID_METRICS,
-      }
-);
+) => {
+  if (datasetType === 'GA4_CONTENT_PERFORMANCE') {
+    return {
+      dimensions: CONTENT_DIMENSIONS,
+      metrics: CONTENT_METRIC_SCHEMAS[bundleVersion],
+    };
+  }
+  if (datasetType === 'GA4_PAID_FUNNEL_V2') {
+    return {
+      dimensions: PAID_V2_DIMENSIONS,
+      metrics: PAID_V2_METRICS,
+    };
+  }
+  if (datasetType === 'GA4_PAID_FUNNEL_V2_CAMPAIGN_ENGAGEMENT') {
+    return {
+      dimensions: PAID_V2_CAMPAIGN_ENGAGEMENT_DIMENSIONS,
+      metrics: PAID_V2_CAMPAIGN_ENGAGEMENT_METRICS,
+    };
+  }
+  return {
+    dimensions: PAID_DIMENSIONS,
+    metrics: PAID_METRICS,
+  };
+};
+
+// Native Google Ads identifiers are exact digits or a provider placeholder; anything else is not accepted as identity.
+const GOOGLE_ADS_IDENTITY_PATTERN = /^(?:\d+|\(not set\))$/u;
 
 const requireExactHeaders = (
   body: Record<string, unknown>,
   datasetType: GoogleAnalytics4DatasetType,
   bundleVersion: 1 | 2,
+  expected = expectedHeaders(datasetType, bundleVersion),
 ): void => {
-  const expected = expectedHeaders(datasetType, bundleVersion);
-
   if (!Array.isArray(body.dimensionHeaders)) {
     throw new Error(
       'GA4 dimensionHeaders must be an array.',
@@ -328,9 +358,8 @@ const requirePageRows = (
   datasetType: GoogleAnalytics4DatasetType,
   rowCount: number,
   bundleVersion: 1 | 2,
+  expected = expectedHeaders(datasetType, bundleVersion),
 ): unknown[] => {
-  const expected = expectedHeaders(datasetType, bundleVersion);
-
   if (body.rows === undefined && rowCount === 0) {
     return [];
   }
@@ -376,93 +405,22 @@ const requirePageRows = (
   return body.rows;
 };
 
-export const requireRawBundle = (
-  value: unknown,
-  jobContext: {
-    dataset_type: GoogleAnalytics4DatasetType;
-    property_id?: string;
-    start_date: string;
-    end_date: string;
-  },
-): {
-  bundle: GoogleAnalytics4RawBundle;
-  row_count: number;
-} => {
-  if (!isRecord(value)) {
-    throw new Error(
-      'GA4 artifact must contain a raw evidence bundle.',
-    );
-  }
-
-  if (
-    value.bundle_schema_version !== 1
-    && !(value.bundle_schema_version === 2 && value.dataset_type === 'GA4_CONTENT_PERFORMANCE')
-  ) {
-    throw new Error(
-      'GA4 raw bundle schema version is unsupported.',
-    );
-  }
-
-  if (!isDatasetType(value.dataset_type)) {
-    throw new Error(
-      'GA4 raw bundle dataset type is unsupported.',
-    );
-  }
-
-  if (value.dataset_type !== jobContext.dataset_type) {
-    throw new Error(
-      'GA4 raw bundle dataset does not match the immutable Job.',
-    );
-  }
-
-  if (!isRecord(value.request)) {
-    throw new Error(
-      'GA4 raw bundle request context is required.',
-    );
-  }
-
-  if (
-    typeof value.request.property_id !== 'string'
-    || !/^\d+$/u.test(value.request.property_id)
-  ) {
-    throw new Error(
-      'GA4 raw bundle property ID must contain digits only.',
-    );
-  }
-
-  if (jobContext.property_id !== undefined && value.request.property_id !== jobContext.property_id) {
-    throw new Error('GA4 raw bundle property ID does not match the immutable Job.');
-  }
-
-  if (
-    value.request.start_date !== jobContext.start_date
-    || value.request.end_date !== jobContext.end_date
-  ) {
-    throw new Error(
-      'GA4 raw bundle dates do not match the immutable Job.',
-    );
-  }
-
-  if (value.request.limit !== PAGE_LIMIT) {
-    throw new Error(
-      'GA4 raw bundle page limit is invalid.',
-    );
-  }
-
-  if (!Array.isArray(value.pages) || value.pages.length === 0) {
-    throw new Error(
-      'GA4 raw bundle must preserve at least one provider page.',
-    );
-  }
-
+const requireCompletePages = (
+  pages: GoogleAnalytics4RawPage[],
+  datasetType: GoogleAnalytics4DatasetType,
+  bundleVersion: 1 | 2,
+  expected = expectedHeaders(datasetType, bundleVersion),
+  requireRowCoverage = false,
+): number => {
   let observedRowCount: number | null = null;
+  let returnedRowCount = 0;
 
   for (
     let pageIndex = 0;
-    pageIndex < value.pages.length;
+    pageIndex < pages.length;
     pageIndex += 1
   ) {
-    const page = value.pages[pageIndex];
+    const page = pages[pageIndex];
 
     if (!isRecord(page)) {
       throw new Error(
@@ -525,17 +483,20 @@ export const requireRawBundle = (
 
     requireExactHeaders(
       parsedPage,
-      jobContext.dataset_type,
-      value.bundle_schema_version,
+      datasetType,
+      bundleVersion,
+      expected,
     );
 
     const rows = requirePageRows(
       parsedPage,
-      jobContext.dataset_type,
+      datasetType,
       rowCount,
-      value.bundle_schema_version,
+      bundleVersion,
+      expected,
     );
 
+    returnedRowCount += rows.length;
     if (rowCount > 0 && rows.length === 0) {
       throw new Error(
         'GA4 non-empty report page cannot contain zero rows.',
@@ -553,16 +514,129 @@ export const requireRawBundle = (
         (observedRowCount - 1) / PAGE_LIMIT,
       ) + 1;
 
-  if (value.pages.length !== expectedPageCount) {
+  if (pages.length !== expectedPageCount) {
     throw new Error(
       'GA4 raw bundle pagination is incomplete.',
     );
   }
 
-  return {
-    bundle: value as unknown as GoogleAnalytics4RawBundle,
-    row_count: observedRowCount,
-  };
+  if (requireRowCoverage && returnedRowCount !== observedRowCount) throw new Error('GA4 report row coverage is incomplete.');
+  return observedRowCount;
+};
+
+export const requireRawBundle = (
+  value: unknown,
+  jobContext: {
+    dataset_type: GoogleAnalytics4DatasetType;
+    property_id?: string;
+    start_date: string;
+    end_date: string;
+  },
+): {
+  bundle: GoogleAnalytics4RawBundle;
+  row_count: number;
+} => {
+  if (!isRecord(value)) {
+    throw new Error(
+      'GA4 artifact must contain a raw evidence bundle.',
+    );
+  }
+
+  if (
+    value.bundle_schema_version !== 1
+    && !(typeof value.bundle_schema_version === 'number' && value.bundle_schema_version >= 2
+      && Object.hasOwn(CONTENT_METRIC_SCHEMAS, value.bundle_schema_version) && value.dataset_type === 'GA4_CONTENT_PERFORMANCE')
+  ) {
+    throw new Error(
+      'GA4 raw bundle schema version is unsupported.',
+    );
+  }
+
+  if (!isDatasetType(value.dataset_type)) {
+    throw new Error(
+      'GA4 raw bundle dataset type is unsupported.',
+    );
+  }
+
+  if (value.dataset_type !== jobContext.dataset_type) {
+    throw new Error(
+      'GA4 raw bundle dataset does not match the immutable Job.',
+    );
+  }
+
+  if (!isRecord(value.request)) {
+    throw new Error(
+      'GA4 raw bundle request context is required.',
+    );
+  }
+
+  if (
+    typeof value.request.property_id !== 'string'
+    || !/^\d+$/u.test(value.request.property_id)
+  ) {
+    throw new Error(
+      'GA4 raw bundle property ID must contain digits only.',
+    );
+  }
+
+  if (jobContext.property_id !== undefined && value.request.property_id !== jobContext.property_id) {
+    throw new Error('GA4 raw bundle property ID does not match the immutable Job.');
+  }
+
+  if (
+    value.request.start_date !== jobContext.start_date
+    || value.request.end_date !== jobContext.end_date
+  ) {
+    throw new Error(
+      'GA4 raw bundle dates do not match the immutable Job.',
+    );
+  }
+
+  if (value.request.limit !== PAGE_LIMIT) {
+    throw new Error(
+      'GA4 raw bundle page limit is invalid.',
+    );
+  }
+
+  if (!Array.isArray(value.pages) || value.pages.length === 0) {
+    throw new Error(
+      'GA4 raw bundle must preserve at least one provider page.',
+    );
+  }
+
+  if (typeof value.bundle_schema_version === 'number' && value.bundle_schema_version >= 3) {
+    if (!isRecord(value.acquisition) || value.acquisition.status !== 'COMPLETE' || value.acquisition.failure !== undefined) {
+      const diagnostic = isRecord(value.acquisition) && isRecord(value.acquisition.failure) ? value.acquisition.failure : {};
+      // Only bounded collector-generated identifiers/statuses may enter a validation finding.
+      const group = Number.isInteger(diagnostic.group_index) ? diagnostic.group_index : 'unknown';
+      const offset = Number.isInteger(diagnostic.offset) ? diagnostic.offset : 'unknown';
+      const status = typeof diagnostic.http_status === 'number' && diagnostic.http_status >= 100 && diagnostic.http_status <= 599 ? diagnostic.http_status : 'unavailable';
+      throw new Error(`GA4 Content acquisition is incomplete (group ${group}, offset ${offset}, HTTP ${status}).`);
+    }
+    const groups = partitionContentMetrics(CONTENT_METRIC_SCHEMAS[value.bundle_schema_version]);
+    if (JSON.stringify(value.request.metric_groups) !== JSON.stringify(groups.map((group) => group.map(({ name }) => name)))) {
+      throw new Error('GA4 Content metric groups do not match the ordered metric contract.');
+    }
+    let previousGroup = 0;
+    for (const page of value.pages) {
+      if (!isRecord(page) || typeof page.metric_group_index !== 'number' || !Number.isInteger(page.metric_group_index)
+        || page.metric_group_index < previousGroup || !groups[page.metric_group_index]) {
+        throw new Error('GA4 Content metric-group page membership/order is invalid.');
+      }
+      previousGroup = page.metric_group_index;
+    }
+    for (let index = 0; index < groups.length; index += 1) {
+      const pages = value.pages.filter((page) => page.metric_group_index === index) as GoogleAnalytics4RawPage[];
+      if (pages.length === 0) throw new Error('GA4 Content metric group pages are incomplete.');
+      requireCompletePages(pages, 'GA4_CONTENT_PERFORMANCE', 2, { dimensions: CONTENT_DIMENSIONS, metrics: groups[index] }, true);
+    }
+    const bundle = value as unknown as GoogleAnalytics4BatchedContentBundle;
+    const normalized = normalizeGoogleAnalytics4Rows('GA4_CONTENT_PERFORMANCE', bundle);
+    if (!normalized.group_coverage_complete) throw new Error('GA4 Content dimension-key coverage is incomplete across metric groups.');
+    return { bundle, row_count: normalized.rows.length };
+  }
+  const rowCount = requireCompletePages(value.pages as GoogleAnalytics4RawPage[], jobContext.dataset_type, value.bundle_schema_version as 1 | 2);
+  return { bundle: value as unknown as GoogleAnalytics4RawBundle, row_count: rowCount };
 };
 
 export class GoogleAnalytics4Validator
@@ -704,8 +778,7 @@ implements CollectionValidator {
     }
 
     if (
-      jobContext.dataset_type
-        === 'GA4_PAID_FUNNEL'
+      isGoogleAnalytics4PaidFunnelDataset(jobContext.dataset_type)
     ) {
       const paidRows = normalized.rows.filter(
         (row): row is Extract<
@@ -748,6 +821,17 @@ implements CollectionValidator {
         return failure(
           'QUERY_MISMATCH',
           'GA4 paid-funnel row is outside the immutable Job date range.',
+        );
+      }
+
+      if (
+        paidRows.some((row) => 'session_google_ads_customer_id' in row
+          && (!GOOGLE_ADS_IDENTITY_PATTERN.test(row.session_google_ads_customer_id)
+            || !GOOGLE_ADS_IDENTITY_PATTERN.test(row.session_google_ads_campaign_id)))
+      ) {
+        return failure(
+          'INVALID_SCHEMA',
+          'GA4 Google Ads session identity must be an exact numeric ID or a provider placeholder.',
         );
       }
 

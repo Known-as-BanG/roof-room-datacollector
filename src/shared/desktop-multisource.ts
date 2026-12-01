@@ -17,6 +17,7 @@ import type {
 import type { FreshnessStatus } from './freshness';
 import type { ArtifactRecord } from './artifact';
 import type { AttemptRecord } from './attempt';
+import type { IkasProductsSnapshot } from './ikas-products-snapshot';
 import type {
   WorkspaceSourceConnectionRecord,
 } from './workspace-connection';
@@ -33,6 +34,7 @@ export const SUPPORTED_DESKTOP_SOURCE_IDS = [
   'google-analytics-4',
   'google-keyword-planner-csv',
   'ikas-products',
+  'current-orders-csv',
   'bitkimark-sitemap',
   'serpapi',
 ] as const;
@@ -92,6 +94,7 @@ export type DesktopReadinessRemediation =
     };
 
 export interface DesktopSourceCard {
+  active_import?: IkasProductsSnapshot;
   source_id: string;
   source_name: string;
   included: boolean;
@@ -114,6 +117,8 @@ export interface DesktopRunDraft extends RunDraft {
 }
 
 export interface DesktopReviewedRunDraft {
+  // Additive: the Saved Preset that Review was built from, recorded on the Run at Start.
+  origin?: RunDraftOrigin;
   workspace_id: string;
   task_id: string | null;
   source_id: string | null;
@@ -159,6 +164,8 @@ export interface DesktopRunState {
   can_cancel: boolean;
   can_export?: boolean;
 }
+
+export type DesktopDraftStartResult = DesktopRunState | { review_required: DesktopReview };
 
 export interface DesktopPresetView {
   workspace_id: string;

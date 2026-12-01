@@ -39,6 +39,9 @@ bash \
   tests/integration/sources/run-non-google-source-slices-test.sh
 
 bash \
+  tests/integration/file-import/run-current-orders-csv-test.sh
+
+bash \
   tests/integration/file-import/run-ikas-reviewed-file-import-test.sh
 
 bash \
@@ -148,5 +151,8 @@ bash \
 
 bash \
   tests/integration/app/run-desktop-ui-smoke-test.sh
+
+bash tests/integration/app/run-functional-task-recovery-test.sh
+bash tests/integration/app/run-functional-task-recovery-ui-test.sh
 
 echo 'PASS RELEASE-GATE-001: deterministic Core, Google Trends, desktop file access, configuration, validation, and export gates completed'

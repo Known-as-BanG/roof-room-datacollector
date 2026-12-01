@@ -5,14 +5,17 @@ import {
   GSC_QUERY_SOURCE_ID,
 } from '../../../shared/google-api';
 import {
+  GscPaginationLimitError,
   fetchGscQuery,
   fetchGscQueryPage,
   type GscQueryPageRequest,
   type GscQueryRequest,
 } from './query-page-adapter';
 import type { ApiRequester } from '../google-api/api-helpers';
-import { acquireGscDateCoverage, isGsc28DayWindow, requireGscPropertySelection } from './gsc-date-coverage';
+import { acquireGscFinalityProbe, acquireGscDateCoverage, isGsc28DayWindow, requireGscPropertySelection } from './gsc-date-coverage';
+import { GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK, requireFrozenGscScope, requireScopedGscFinality } from './gsc-finality-discovery';
 import { mapGoogleApiCollectionError } from '../google-api/google-api-error';
+import type { JsonObject } from '../../../shared/run-job';
 
 const requireDate = (value: unknown): string => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) {
@@ -58,7 +61,7 @@ export class GoogleSearchConsoleSource implements CollectingDataSourceModule {
   readonly id = GSC_QUERY_PAGE_SOURCE_ID;
   readonly name = 'Google Search Console Query × Page';
   readonly sourceMode = 'OFFICIAL_API';
-  readonly datasetTypes = ['QUERY_PAGE'];
+  readonly datasetTypes = ['QUERY_PAGE', 'FINALITY_DISCOVERY'];
 
   constructor(
     private readonly siteUrl: string | null,
@@ -139,6 +142,7 @@ export class GoogleSearchConsoleSource implements CollectingDataSourceModule {
       countryFilter = requireOptionalCountryFilter(sourceContext.country_filter);
       start = requireDate(sourceContext.requested_date_start);
       end = requireDate(sourceContext.requested_date_end);
+      if (sourceContext.task_id === GSC_FINALIZED_REPORTS_TASK) requireFrozenGscScope(sourceContext, this.now());
       if (start > end) {
         throw new Error('Requested start date cannot be after end date.');
       }
@@ -152,19 +156,42 @@ export class GoogleSearchConsoleSource implements CollectingDataSourceModule {
       end_date: end,
       country_filter: countryFilter,
     };
+    let acquisition_metadata: JsonObject | undefined;
     try {
+      if (sourceContext.task_id === GSC_FINALITY_DISCOVERY_TASK) {
+        if (countryFilter !== 'TUR') throw new Error('GSC discovery requires TUR scope.');
+        const probe = { schema_version: 1, ...await acquireGscFinalityProbe(request, this.requester, this.now) };
+        // Invalid/absent metadata is retained as native candidate evidence for validation.
+        return { result_type: 'ARTIFACT_PRODUCED', preferred_filename: 'gsc-finality-discovery.json', media_type: 'application/json',
+          bytes: new TextEncoder().encode(JSON.stringify(probe)) };
+      }
+      if (sourceContext.site_url !== undefined && isGsc28DayWindow(start, end)) {
+        try {
+          const coverage = await acquireGscDateCoverage(request, this.requester, this.now);
+          if (coverage.schema_version === 2) {
+            coverage.query_page_request_started_at = this.now().toISOString();
+            coverage.query_page_request_started_at_origin = 'COLLECTOR_OBSERVED_REQUEST_START';
+          }
+          acquisition_metadata = { gsc_date_coverage: coverage };
+        } catch {
+          // Supporting proof failure does not replace independent source collection.
+          acquisition_metadata = { gsc_date_coverage_unavailable: 'REQUEST_FAILED' };
+        }
+      }
+      if (sourceContext.task_id === GSC_FINALIZED_REPORTS_TASK) {
+        const blocked = blockedGscFinalityEvidence(acquisition_metadata, sourceContext, this.now());
+        if (blocked) return blocked;
+      }
       const result = await fetchGscQueryPage(request, this.requester);
-      const coverage = sourceContext.site_url !== undefined && isGsc28DayWindow(start, end)
-        ? await acquireGscDateCoverage(request, this.requester, this.now) : undefined;
       return {
         result_type: 'ARTIFACT_PRODUCED',
         preferred_filename: 'gsc-query-page.json',
         media_type: 'application/json',
         bytes: new TextEncoder().encode(JSON.stringify(result.raw_pages)),
-        ...(coverage ? { acquisition_metadata: { gsc_date_coverage: coverage } } : {})
+        ...(acquisition_metadata ? { acquisition_metadata } : {})
       };
     } catch (error) {
-      return mapGoogleApiCollectionError(error, 'GSC_API_FAILED', 'Search Console request failed.');
+      return gscCollectionFailure(error, 'gsc-query-page.json', acquisition_metadata);
     }
   }
 }
@@ -179,6 +206,7 @@ export class GoogleSearchConsoleQuerySource
   constructor(
     private readonly siteUrl: string | null,
     private readonly requester: ApiRequester,
+    private readonly now: () => Date = () => new Date(),
   ) {}
 
   getCapabilities(): SourceCapabilities {
@@ -255,9 +283,8 @@ export class GoogleSearchConsoleQuerySource
         );
       }
 
-      siteUrl =
-        reviewedSiteUrl
-        ?? this.siteUrl;
+      if (sourceContext.task_id === GSC_FINALIZED_REPORTS_TASK && reviewedSiteUrl === undefined) throw new Error('Frozen GSC property is required.');
+      siteUrl = reviewedSiteUrl ?? this.siteUrl;
 
       countryFilter = requireOptionalCountryFilter(sourceContext.country_filter);
       start = requireDate(
@@ -267,6 +294,7 @@ export class GoogleSearchConsoleQuerySource
         sourceContext.requested_date_end,
       );
 
+      if (sourceContext.task_id === GSC_FINALIZED_REPORTS_TASK) requireFrozenGscScope(sourceContext, this.now());
       if (start > end) {
         throw new Error(
           'Requested start date cannot be after end date.',
@@ -290,7 +318,18 @@ export class GoogleSearchConsoleQuerySource
       country_filter: countryFilter,
     };
 
+    // Both windows share one Run's raw directory, which never overwrites; the current window keeps its established name.
+    const rawFilename = context.job_key === 'gsc-query-previous-28' ? 'gsc-query-previous-28.json' : 'gsc-query.json';
+    let coverage: JsonObject | undefined;
     try {
+      coverage = sourceContext.task_id === GSC_FINALIZED_REPORTS_TASK
+        ? await acquireGscDateCoverage(request, this.requester, this.now) : undefined;
+      if (coverage) {
+        coverage.query_page_request_started_at = this.now().toISOString();
+        coverage.query_page_request_started_at_origin = 'COLLECTOR_OBSERVED_REQUEST_START';
+        const blocked = blockedGscFinalityEvidence({ gsc_date_coverage: coverage }, sourceContext, this.now());
+        if (blocked) return blocked;
+      }
       const result = await fetchGscQuery(
         request,
         this.requester,
@@ -298,18 +337,34 @@ export class GoogleSearchConsoleQuerySource
 
       return {
         result_type: 'ARTIFACT_PRODUCED',
-        preferred_filename: 'gsc-query.json',
+        ...(coverage ? { acquisition_metadata: { gsc_date_coverage: coverage } } : {}),
+        preferred_filename: rawFilename,
         media_type: 'application/json',
         bytes: new TextEncoder().encode(
           JSON.stringify(result.raw_pages),
         ),
       };
     } catch (error) {
-      return mapGoogleApiCollectionError(
-        error,
-        'GSC_API_FAILED',
-        'Search Console request failed.',
-      );
+      return gscCollectionFailure(error, rawFilename, coverage ? { gsc_date_coverage: coverage } : undefined);
     }
   }
 }
+
+const gscCollectionFailure = (error: unknown, filename: string, metadata?: JsonObject): SourceCollectionResult => {
+  if (error instanceof GscPaginationLimitError) return {
+    result_type: 'ARTIFACT_PRODUCED', preferred_filename: filename, media_type: 'application/json',
+    bytes: new TextEncoder().encode(JSON.stringify(error.raw_pages)),
+    acquisition_metadata: { ...metadata, gsc_pagination: { status: 'PAGE_CAP_REACHED', max_pages: error.max_pages } },
+  };
+  return mapGoogleApiCollectionError(error, 'GSC_API_FAILED', 'Search Console request failed.');
+};
+
+// A successful but inconclusive native proof must survive the failed report Attempt.
+const blockedGscFinalityEvidence = (metadata: JsonObject | undefined, context: Record<string, unknown>, at: Date): SourceCollectionResult | undefined => {
+  try { requireScopedGscFinality(metadata?.gsc_date_coverage, context, at); return undefined; }
+  catch {
+    return { result_type: 'ARTIFACT_PRODUCED', preferred_filename: 'gsc-finality-blocked.json', media_type: 'application/json',
+      bytes: new TextEncoder().encode(JSON.stringify({ schema_version: 1, report_acquired: false, gsc_date_coverage: metadata?.gsc_date_coverage ?? null })),
+      acquisition_metadata: { ...metadata, gsc_finality_status: 'NOT_ESTABLISHED' } };
+  }
+};

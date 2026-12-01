@@ -1,3 +1,4 @@
+import { normalizeActionConversionRows, googleAdsReportingJobKey } from './action-conversions';
 import { readFile } from 'node:fs/promises';
 import type {
   CollectionValidationContext,
@@ -49,6 +50,10 @@ const normalizeRows = (
   datasetSchemaVersion: 1 | 2 | 3,
 ): GoogleAdsSearchReportingNormalizedRow[] => {
   switch (datasetType) {
+    case 'ACTION_CONVERSIONS_CAMPAIGN':
+    case 'ACTION_CONVERSIONS_AD_GROUP':
+    case 'ACTION_CONVERSIONS_KEYWORD':
+      throw new Error('Action conversion datasets require their v4 normalizer.');
     case 'CAMPAIGN_PERFORMANCE':
       return normalizeCampaignPerformanceRows(rows, datasetSchemaVersion);
     case 'AD_GROUP_PERFORMANCE':
@@ -87,7 +92,7 @@ export class GoogleAdsSearchReportingValidator implements CollectionValidator {
     let jobContext;
     try {
       jobContext = requireGoogleAdsReportingJobContext(context.source_context);
-      if (context.job.job_key !== jobContext.dataset_type) {
+      if (context.job.job_key !== googleAdsReportingJobKey(jobContext)) {
         throw new Error('Google Ads reporting Job key does not match the dataset.');
       }
     } catch (error) {
@@ -109,9 +114,14 @@ export class GoogleAdsSearchReportingValidator implements CollectionValidator {
       );
     }
 
+    if (typeof context.acquisition_metadata?.http_status === 'number'
+      && (context.acquisition_metadata.http_status < 200 || context.acquisition_metadata.http_status >= 300)) {
+      return failure('ERROR_NOT_DATA', context.acquisition_metadata.provider_failure_category === 'UNSUPPORTED'
+        ? 'UNSUPPORTED: Google Ads rejected this action conversion query combination.' : 'Google Ads HTTP error evidence is not reporting data.');
+    }
     let normalizedRows: GoogleAdsSearchReportingNormalizedRow[];
     try {
-      normalizedRows = normalizeRows(
+      normalizedRows = jobContext.dataset_schema_version === 4 ? normalizeActionConversionRows(body, jobContext) : normalizeRows(
         jobContext.dataset_type,
         flattenGoogleAdsSearchStream(body),
         jobContext.dataset_schema_version,

@@ -3,7 +3,9 @@ import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import type { DataPackage, DataPackageDataset, DataPackageMode } from '../../shared/data-package';
+import type { RunRecord } from '../../shared/run-job';
 import { writeKeywordPlannerUserExport } from './keyword-planner-user-export';
+import { writeGoogleAdsEvidenceExport } from './google-ads-evidence-export';
 import { isSensitiveLogKey, sanitizeLogContext } from '../logging/log-redaction';
 
 export interface DataPackageRawFile {
@@ -178,6 +180,7 @@ export const writeDataPackage = async (
   if (rawEvidence !== undefined) return writeRawDataPackage(directory, dataPackage, rawEvidence);
   await writeDataPackageEvidence(directory, dataPackage);
   await writeKeywordPlannerUserExport(directory, dataPackage);
+  await writeGoogleAdsEvidenceExport(directory, dataPackage);
 
   return directory;
 };
@@ -203,6 +206,16 @@ const assertAbsent = async (filename: string): Promise<void> => {
     throw error;
   }
   throw new Error('Data Package export exists; refusing overwrite.');
+};
+
+export const createRunExportFolderName = (run: Pick<RunRecord, 'run_id' | 'created_at'>): string => {
+  const created = new Date(run.created_at);
+  if (!Number.isFinite(created.getTime())) throw new Error('Run export requires a valid persisted creation timestamp.');
+  const utc = created.toISOString();
+  if (!/^\d{4}-/u.test(utc)) throw new Error('Run export requires a four-digit UTC creation year.');
+  // Run records have no persisted display name; keep the fallback independent of provider labels.
+  const suffix = createHash('sha256').update(run.run_id).digest('hex').slice(0, 12);
+  return `Run_${utc.slice(0, 10)}_${utc.slice(11, 16).replace(':', '')}Z_${suffix}`;
 };
 
 export const resolveDataPackageExportDirectory = async (
@@ -232,10 +245,12 @@ const writeRawDataPackage = async (directory: string, dataPackage: DataPackage, 
   const parent = path.dirname(destination);
   await assertNoSymlinkParents(parent);
   await assertAbsent(destination);
+  const createdRoot = await firstMissingAncestor(parent);
   await mkdir(parent, { recursive: true });
   const reservation = `${destination}.publishing`;
   await mkdir(reservation);
   let staging: string | undefined;
+  let published = false;
   try {
     await assertAbsent(destination);
     staging = await mkdtemp(path.join(parent, `.${path.basename(destination)}.tmp-`));
@@ -274,6 +289,7 @@ const writeRawDataPackage = async (directory: string, dataPackage: DataPackage, 
     }
     await writeDataPackageEvidence(staging, dataPackage);
     await writeKeywordPlannerUserExport(staging, dataPackage);
+    await writeGoogleAdsEvidenceExport(staging, dataPackage);
     await writeFile(path.join(staging, 'RAW_EVIDENCE.json'), `${JSON.stringify({ schema_version: 1,
       run_id: dataPackage.manifest.run_id, workspace_id: dataPackage.manifest.workspace_id,
       collection_status: dataPackage.manifest.collection_status, snapshot_id: dataPackage.manifest.snapshot_id,
@@ -281,6 +297,7 @@ const writeRawDataPackage = async (directory: string, dataPackage: DataPackage, 
     await assertAbsent(destination);
     await rename(staging, destination);
     staging = undefined;
+    published = true;
     return directory;
   } finally {
     if (staging) {
@@ -290,5 +307,19 @@ const writeRawDataPackage = async (directory: string, dataPackage: DataPackage, 
       // A verified publication stays successful if reservation cleanup fails after rename.
       await rm(reservation, { recursive: true, force: true }).catch((): void => {});
     }
+    // Failed deliveries must not leave directories this call created (e.g. exports/raw).
+    if (!published && createdRoot) await rm(createdRoot, { recursive: true, force: true }).catch((): void => {});
   }
+};
+
+const firstMissingAncestor = async (directory: string): Promise<string | undefined> => {
+  let missing: string | undefined;
+  let current = path.resolve(directory);
+  while (!await lstat(current).then(() => true, () => false)) {
+    missing = current;
+    const up = path.dirname(current);
+    if (up === current) break;
+    current = up;
+  }
+  return missing;
 };

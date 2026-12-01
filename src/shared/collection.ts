@@ -7,6 +7,7 @@ import type {
   JsonObject,
   JobRecord,
   RequestedCollectionConfiguration,
+  RunConfigurationSnapshot,
   RunRecord,
   ValidationStatus,
 } from './run-job';
@@ -24,6 +25,7 @@ export interface SourceCollectionContext {
   query_group_id: string | null;
   requested_configuration:
     RequestedCollectionConfiguration | null;
+  configuration_snapshot?: RunConfigurationSnapshot;
   source_context: JsonObject;
 }
 

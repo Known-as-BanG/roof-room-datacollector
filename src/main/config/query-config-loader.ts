@@ -14,7 +14,7 @@ import type {
 } from '../../shared/query-config';
 
 const GOOGLE_TRENDS_SOURCE_ID = 'google-trends';
-const GOOGLE_TRENDS_GROUP_ID_PATTERN = /^GT[0-9]{2}$/;
+const GOOGLE_TRENDS_GROUP_ID_PATTERN = /^GT(?:[0-9]{2}|-[A-Z]+-[0-9]{2})$/;
 const SUPPORTED_CONFIG_VERSION = 1;
 const SUPPORTED_CONFIG_FILENAMES = [
   'query-groups.yaml',

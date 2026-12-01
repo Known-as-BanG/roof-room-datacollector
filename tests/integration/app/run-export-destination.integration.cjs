@@ -6,6 +6,8 @@ const { createHash } = require('node:crypto');
 const [build, work] = process.argv.slice(2);
 const fixture = require('../export/general-raw-evidence-fixture.cjs');
 const load = (name) => require(path.join(build, name));
+const { createRunExportFolderName } = load('main/export/data-package-exporter.js');
+const folderFor = (f) => createRunExportFolderName(f.repository.getRun(f.run_id));
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const parentFor = (f, name = 'delivery') => {
   const parent = path.join(f.root, name); fs.mkdirSync(parent); return parent;
@@ -15,6 +17,27 @@ const history = (f) => f.repository.listJobs(f.run_id).map((job) => ({
   job, attempts: f.repository.listAttempts(job.job_id),
   artifact: job.accepted_artifact_id && f.repository.getArtifact(job.accepted_artifact_id),
 }));
+
+test('Run folders use persisted UTC creation time and a stable neutral label', () => {
+  const run = { run_id: 'rr_20261023T095009066Z_3ae974', created_at: '2026-10-23T12:50:09.078+03:00' };
+  const name = createRunExportFolderName(run);
+  assert.equal(name, 'Run_2026-10-23_0950Z_665004660512');
+  assert.equal(name, createRunExportFolderName({ ...run, started_at: '2030-01-01T00:00:00Z' }));
+  assert.equal(name, createRunExportFolderName({ ...run, created_at: '2026-10-23T09:50:09.078Z' }));
+  assert.notEqual(name, createRunExportFolderName({ ...run, run_id: 'another-run_3ae974' }));
+  assert.throws(() => createRunExportFolderName({ ...run, created_at: 'invalid' }), /creation timestamp/i);
+});
+
+test('Run folders remain bounded and safe for unsafe, Unicode and long identifiers', () => {
+  for (const run_id of ['../escape/\\\\name', 'çalışma_日本語', 'x'.repeat(4096), 'CASE', 'case']) {
+    const name = createRunExportFolderName({ run_id, created_at: '2026-10-23T09:50:00Z' });
+    assert.match(name, /^Run_2026-10-23_0950Z_[a-f0-9]{12}$/);
+    assert.equal(path.basename(name), name);
+    assert.ok(Buffer.byteLength(name) < 64);
+  }
+  assert.notEqual(createRunExportFolderName({ run_id: 'CASE', created_at: '2026-10-23T09:50:00Z' }),
+    createRunExportFolderName({ run_id: 'case', created_at: '2026-10-23T09:50:00Z' }));
+});
 
 test('native selection is awaited on each invocation; cancellation produces no delivery', async (t) => {
   const f = await fixture(build, work, t); const parent = parentFor(f); let picks = 0;
@@ -30,7 +53,8 @@ test('selected parent receives the exact Run, native bytes and complete provenan
   const f = await fixture(build, work, t); const parent = parentFor(f); const before = history(f);
   for (const mode of ['ALL', 'SUCCESSFUL_ONLY']) {
     const result = await f.controller.exportRun(f.run_id, mode, async () => parent);
-    assert.equal(result.export_directory, path.join(parent, f.run_id, 'exports', mode.toLowerCase()));
+    // Terminal raw exports use exports/raw/<mode> per DATA_CONTRACTS.md; normalized-only deliveries keep exports/<mode>.
+    assert.equal(result.export_directory, path.join(parent, folderFor(f), 'exports', 'raw', mode.toLowerCase()));
     assert.equal(result.collection_status, 'COMPLETE');
     assert.equal(manifest(result).run_id, f.run_id);
     assert.equal(manifest(result).workspace_id, f.workspace.workspace_id);
@@ -52,6 +76,9 @@ test('selected parent receives the exact Run, native bytes and complete provenan
 test('separate Runs keep distinct child folders and existing delivery is never overwritten', async (t) => {
   const a = await fixture(build, work, t); const b = await fixture(build, work, t);
   const parent = parentFor(a);
+  const historical = path.join(parent, a.run_id, 'exports', 'all');
+  fs.mkdirSync(historical, { recursive: true });
+  fs.writeFileSync(path.join(historical, 'historical.txt'), 'untouched');
   const first = await a.controller.exportRun(a.run_id, 'ALL', async () => parent);
   const bytes = fs.readFileSync(path.join(first.export_directory, 'MANIFEST.json'));
   const second = await b.controller.exportRun(b.run_id, 'ALL', async () => parent);
@@ -59,6 +86,7 @@ test('separate Runs keep distinct child folders and existing delivery is never o
   assert.equal(manifest(first).run_id, a.run_id); assert.equal(manifest(second).run_id, b.run_id);
   await assert.rejects(a.controller.exportRun(a.run_id, 'ALL', async () => parent), /exist|overwrite/i);
   assert.deepEqual(fs.readFileSync(path.join(first.export_directory, 'MANIFEST.json')), bytes);
+  assert.equal(fs.readFileSync(path.join(historical, 'historical.txt'), 'utf8'), 'untouched');
 });
 
 test('invalid, missing, inaccessible, symbolic and canonical-evidence destinations fail safely', async (t) => {
@@ -76,6 +104,14 @@ test('invalid, missing, inaccessible, symbolic and canonical-evidence destinatio
   assert.deepEqual(fs.readdirSync(parent), ['ordinary-file']);
 });
 
+test('a symbolic readable Run child cannot redirect export outside the selected parent', async (t) => {
+  const f = await fixture(build, work, t); const parent = parentFor(f);
+  const outside = path.join(f.root, 'outside'); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(parent, folderFor(f)));
+  await assert.rejects(f.controller.exportRun(f.run_id, 'ALL', async () => parent), /symlink|symbolic/i);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
 test('integrity/write failure leaves no completed delivery, staging or reservation', async (t) => {
   const f = await fixture(build, work, t); const parent = parentFor(f);
   const before = history(f); const originalRaw = fs.readFileSync(f.rawPath);
@@ -85,7 +121,8 @@ test('integrity/write failure leaves no completed delivery, staging or reservati
     readiness: { getReadiness: async () => ({ readiness_status: 'READY' }) },
     package_directory: f.directories.runs, load_export: async () => loaded });
   await assert.rejects(controller.exportRun(f.run_id, 'ALL', async () => parent), /integrity/i);
-  assert.deepEqual(fs.readdirSync(path.join(parent, f.run_id, 'exports')), []);
+  // The failed call created the Run folder, so it must not leave exports/ or raw/ behind.
+  assert.equal(fs.existsSync(path.join(parent, folderFor(f))), false);
   assert.deepEqual(fs.readdirSync(path.join(f.directories.runs, f.run_id, 'exports')), []);
   const promises = require('node:fs/promises'); const write = promises.writeFile;
   promises.writeFile = async (filename, ...args) => {
@@ -97,7 +134,8 @@ test('integrity/write failure leaves no completed delivery, staging or reservati
   try {
     await assert.rejects(f.controller.exportRun(f.run_id, 'ALL', async () => parent), /write failure/i);
   } finally { promises.writeFile = write; }
-  assert.deepEqual(fs.readdirSync(path.join(parent, f.run_id, 'exports')), []);
+  // The failed call created the Run folder, so it must not leave exports/ or raw/ behind.
+  assert.equal(fs.existsSync(path.join(parent, folderFor(f))), false);
   assert.deepEqual(history(f), before); assert.deepEqual(fs.readFileSync(f.rawPath), originalRaw);
 });
 
@@ -108,7 +146,7 @@ test('stable partial and accepted NO_DATA/LOW_DATA outcomes retain their existin
     assert.equal(result.collection_status, options.partial ? 'INCOMPLETE' : 'COMPLETE_WITH_WARNINGS');
     if (options.partial) {
       assert.match(manifest(result).snapshot_id, /^[a-f0-9]{64}$/);
-      assert.equal(result.export_directory, path.join(parent, f.run_id, 'exports', 'partial', manifest(result).snapshot_id, 'all'));
+      assert.equal(result.export_directory, path.join(parent, folderFor(f), 'exports', 'partial', manifest(result).snapshot_id, 'all'));
     }
     assert.deepEqual(history(f), before);
   }

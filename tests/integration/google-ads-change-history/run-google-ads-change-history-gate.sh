@@ -34,6 +34,17 @@ compile_and_run() {
 
 run_case() {
   case "$1" in
+    error-evidence)
+      compile_and_run \
+        error-evidence node-path \
+        tests/integration/google-ads-change-history/google-ads-change-history-error-evidence.integration.cjs \
+        src/main/sources/google-ads/google-ads-change-history-source.ts \
+        src/main/sources/google-ads/google-ads-change-history-validator.ts \
+        src/main/core/collection-orchestrator.ts \
+        src/main/storage/database.ts \
+        src/main/storage/state-repository.ts \
+        src/main/storage/storage-manager.ts
+      ;;
     context)
       compile_and_run \
         context plain \
@@ -123,6 +134,7 @@ if [ "$SELECTOR" = "all" ]; then
     contract \
     parser \
     raw-request \
+    error-evidence \
     request \
     runtime-validator \
     source-collect \

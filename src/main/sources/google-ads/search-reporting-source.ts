@@ -1,10 +1,11 @@
+import { ACTION_CONVERSIONS_DESCRIPTORS, googleAdsReportingJobKey } from './action-conversions';
 import type {
   CollectingDataSourceModule,
   SourceCollectionContext,
   SourceCollectionResult,
 } from '../../../shared/collection';
 import {
-  GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES,
+  ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES,
   GOOGLE_ADS_SEARCH_REPORTING_RESOURCE_MODE_BY_DATASET,
   GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID,
   type GoogleAdsSearchReportingDatasetType,
@@ -13,7 +14,7 @@ import {
 } from '../../../shared/google-ads-search-reporting';
 import type { SourceCapabilities, SourceReadinessResult } from '../../../shared/source';
 import type { ApiRequester } from '../google-api/api-helpers';
-import { mapGoogleApiCollectionError } from '../google-api/google-api-error';
+import { mapGoogleAdsSearchTermsError } from './google-ads-api-error';
 import {
   requestGoogleAdsSearchReportingRaw,
   requireGoogleAdsReportingJobContext,
@@ -39,6 +40,9 @@ export const GOOGLE_ADS_SEARCH_REPORTING_DATASET_DESCRIPTORS = [
   AD_PERFORMANCE_DESCRIPTOR,
   RSA_ASSET_PERFORMANCE_DESCRIPTOR,
 ] as const;
+export const ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_DESCRIPTORS = [
+  ...GOOGLE_ADS_SEARCH_REPORTING_DATASET_DESCRIPTORS, ...ACTION_CONVERSIONS_DESCRIPTORS,
+] as const;
 
 const capabilities = (): SourceCapabilities => ({
   requires_browser: false,
@@ -55,7 +59,7 @@ export class GoogleAdsSearchReportingSource implements CollectingDataSourceModul
   readonly id = GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID;
   readonly name = 'Google Ads SEARCH Reporting';
   readonly sourceMode = 'OFFICIAL_API';
-  readonly datasetTypes = GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES;
+  readonly datasetTypes = ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES;
   private readonly descriptors: ReadonlyMap<
     GoogleAdsSearchReportingDatasetType,
     GoogleAdsSearchReportingDatasetDescriptor
@@ -65,7 +69,7 @@ export class GoogleAdsSearchReportingSource implements CollectingDataSourceModul
     private readonly customerId: string | null,
     private readonly requester: ApiRequester,
     descriptors: readonly GoogleAdsSearchReportingDatasetDescriptor[] =
-      GOOGLE_ADS_SEARCH_REPORTING_DATASET_DESCRIPTORS,
+      ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_DESCRIPTORS,
   ) {
     const descriptorMap = new Map<
       GoogleAdsSearchReportingDatasetType,
@@ -118,10 +122,10 @@ export class GoogleAdsSearchReportingSource implements CollectingDataSourceModul
         context.source_context,
         this.customerId,
       );
-      if (jobContext.dataset_schema_version !== 2 && jobContext.dataset_schema_version !== 3) {
-        throw new Error('Google Ads reporting acquisition requires dataset schema version 2 or 3.');
+      if (jobContext.dataset_schema_version !== 2 && jobContext.dataset_schema_version !== 3 && jobContext.dataset_schema_version !== 4) {
+        throw new Error('Google Ads reporting acquisition requires dataset schema version 2, 3 or 4.');
       }
-      if (context.job_key !== jobContext.dataset_type) {
+      if (context.job_key !== googleAdsReportingJobKey(jobContext)) {
         throw new Error('Google Ads reporting Job key does not match the dataset.');
       }
       descriptor = this.descriptors.get(jobContext.dataset_type);
@@ -142,21 +146,18 @@ export class GoogleAdsSearchReportingSource implements CollectingDataSourceModul
         throw new Error('Google Ads reporting query builder returned an empty query.');
       }
       const raw = await requestGoogleAdsSearchReportingRaw(
-        { customer_id: jobContext.customer_id, query },
+        { customer_id: jobContext.customer_id, query, preserve_http_error: jobContext.dataset_schema_version === 4 },
         this.requester,
       );
       return {
         result_type: 'ARTIFACT_PRODUCED',
-        preferred_filename: `google-ads-${jobContext.dataset_type.toLowerCase().replace(/_/gu, '-')}.json`,
+        preferred_filename: `google-ads-${googleAdsReportingJobKey(jobContext).toLowerCase().replace(/_/gu, '-')}.json`,
         media_type: 'application/json',
         bytes: raw.raw_bytes,
+        ...(raw.acquisition_metadata ? { acquisition_metadata: raw.acquisition_metadata } : {}),
       };
     } catch (error) {
-      return mapGoogleApiCollectionError(
-        error,
-        'GOOGLE_ADS_API_FAILED',
-        'Google Ads request failed.',
-      );
+      return mapGoogleAdsSearchTermsError(error);
     }
   }
 }

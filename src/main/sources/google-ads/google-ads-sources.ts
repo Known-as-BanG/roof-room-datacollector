@@ -61,7 +61,10 @@ export class GoogleAdsSearchTermsSource implements CollectingDataSourceModule {
     }
     try {
       const result = await fetchSearchTerms({ customer_id: requestCustomerId, query }, this.requester);
-      return { result_type: 'ARTIFACT_PRODUCED', preferred_filename: 'google-ads-search-terms.json', media_type: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(result.raw)) };
+      // Reviewed Growth windows share a source; keep their immutable raw files distinct.
+      const filename = context.source_context?.window_task_id === undefined
+        ? 'google-ads-search-terms.json' : `${context.job_key}.json`;
+      return { result_type: 'ARTIFACT_PRODUCED', preferred_filename: filename, media_type: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(result.raw)) };
     } catch (error) {
       return mapGoogleAdsSearchTermsError(error);
     }

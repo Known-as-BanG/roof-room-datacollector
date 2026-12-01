@@ -35,7 +35,6 @@ const KEYWORD_FIELDS = [
   'metrics.conversions_value_per_cost',
   'metrics.search_impression_share',
   'metrics.search_exact_match_impression_share',
-  'metrics.search_budget_lost_impression_share',
   'metrics.search_rank_lost_impression_share',
   'metrics.search_click_share',
   'metrics.search_top_impression_share',

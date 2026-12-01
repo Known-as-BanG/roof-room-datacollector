@@ -15,7 +15,7 @@ export interface BlogWritingPackWorkbookDefinition {
 const HEADERS = {
   README: ['section', 'value'],
   RUN_METADATA: ['package_id', 'recipe_id', 'recipe_version', 'run_id', 'workspace_id', 'created_at', 'application_version', 'coverage_status', 'expected_datasets', 'present_datasets', 'no_data_datasets', 'incomplete_datasets', 'missing_datasets', 'coverage_by_dataset'],
-  GT_INTEREST: ['source_id', 'job_id', 'job_key', 'validation_status', 'query_group_id', 'period_start', 'temporal_dimension', 'category_label', 'query', 'geography_label', 'relative_interest'],
+  GT_INTEREST: ['source_id', 'job_id', 'job_key', 'validation_status', 'query_group_id', 'period_start', 'temporal_dimension', 'category_label', 'query', 'geography_label', 'relative_interest', 'relative_interest_bound'],
   GSC_QUERY_PAGE: ['source_id', 'job_id', 'job_key', 'validation_status', 'query', 'page', 'clicks', 'impressions', 'ctr', 'position'],
   ADS_SEARCH_TERMS: ['source_id', 'job_id', 'job_key', 'validation_status', 'search_term', 'keyword', 'match_type', 'campaign', 'ad_group', 'impressions', 'clicks', 'ctr', 'average_cpc', 'cost', 'conversions', 'conversion_value'],
   KWP_METRICS: ['source_id', 'job_id', 'job_key', 'validation_status', 'group_id', 'requested_keyword', 'returned_keyword', 'close_variants', 'matched_requested_keywords', 'currency', 'avg_monthly_searches', 'competition', 'competition_index', 'top_of_page_bid_low', 'top_of_page_bid_high', 'change_3_month', 'change_yoy'],

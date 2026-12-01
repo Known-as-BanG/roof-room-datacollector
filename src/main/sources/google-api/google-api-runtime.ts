@@ -21,6 +21,7 @@ import {
   type GoogleAdsSearchReportingDatasetDescriptor,
 } from '../google-ads/search-reporting-source';
 import { GoogleAdsConfigurationSource } from '../google-ads/configuration-source';
+import { GoogleAdsCustomerMetadataSource } from '../google-ads/customer-metadata';
 import {
   GoogleSearchConsoleQuerySource,
   GoogleSearchConsoleSource,
@@ -111,38 +112,19 @@ export class GoogleApiRuntimeFactory {
     return connection;
   }
 
+  private googleAnalytics4Requester(workspaceId: string) {
+    const connection = this.requireConnection(workspaceId, GOOGLE_ANALYTICS_4_SOURCE_ID);
+    const propertyId = normalizeGoogleAnalytics4PropertyId(requireMetadataString(connection, 'property_id'));
+    const oauth = new GoogleOAuthClient(this.credentialStore, connection.credential_ref as string, this.requester,
+      () => this.markReauthorizationRequired(connection));
+    return { propertyId, requester: createAuthenticatedRequester(oauth, this.requester) };
+  }
+
   createGoogleAnalytics4Source(input: {
     workspace_id: string;
   }): GoogleAnalytics4Source {
-    const connection = this.requireConnection(
-      input.workspace_id,
-      GOOGLE_ANALYTICS_4_SOURCE_ID,
-    );
-
-    const propertyId =
-      normalizeGoogleAnalytics4PropertyId(
-        requireMetadataString(
-          connection,
-          'property_id',
-        ),
-      );
-
-    const oauth = new GoogleOAuthClient(
-      this.credentialStore,
-      connection.credential_ref as string,
-      this.requester,
-      () => this.markReauthorizationRequired(
-        connection,
-      ),
-    );
-
-    return new GoogleAnalytics4Source(
-      propertyId,
-      createAuthenticatedRequester(
-        oauth,
-        this.requester,
-      ),
-    );
+    const { propertyId, requester } = this.googleAnalytics4Requester(input.workspace_id);
+    return new GoogleAnalytics4Source(propertyId, requester);
   }
 
   createSearchConsoleSource(input: {
@@ -273,6 +255,14 @@ export class GoogleApiRuntimeFactory {
       normalizeGoogleAdsCustomerId(
         requireMetadataString(connection, 'customer_id'),
       ),
+      this.createGoogleAdsRequester(connection),
+    );
+  }
+
+  createCustomerMetadataSource(input: { workspace_id: string }): GoogleAdsCustomerMetadataSource {
+    const connection = this.requireConnection(input.workspace_id, GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID);
+    return new GoogleAdsCustomerMetadataSource(
+      normalizeGoogleAdsCustomerId(requireMetadataString(connection, 'customer_id')),
       this.createGoogleAdsRequester(connection),
     );
   }

@@ -46,3 +46,57 @@ groups:
       - yatak odası bitkileri
       - gölge seven bitkiler
       - büyük salon bitkileri
+
+  - id: GT-FICUS-01
+    name: GT-FICUS-01
+    queries:
+      - ficus
+      - ficus benjamin
+      - benjamin çiçeği
+      - kauçuk çiçeği
+      - ficus lyrata
+
+  - id: GT-FICUS-02
+    name: GT-FICUS-02
+    queries:
+      - kauçuk çiçeği
+      - kauçuk bitkisi
+      - ficus elastica
+      - keman yapraklı kauçuk
+      - ficus lyrata
+
+  - id: GT-PASA-01
+    name: GT-PASA-01
+    queries:
+      - paşa kılıcı
+      - sansevieria
+      - sanseverya
+      - kılıç çiçeği
+      - peygamber kılıcı
+
+  - id: GT-PASA-02
+    name: GT-PASA-02
+    queries:
+      - paşa kılıcı bakımı
+      - sansevieria bakımı
+      - paşa kılıcı sulama
+      - paşa kılıcı çoğaltma
+      - paşa kılıcı çiçek açar mı
+
+  - id: GT-OFFICE-01
+    name: GT-OFFICE-01
+    queries:
+      - ofis bitkileri
+      - ofis bitkisi
+      - ofis çiçeği
+      - ofis için bitki
+      - masa bitkileri
+
+  - id: GT-OFFICE-02
+    name: GT-OFFICE-02
+    queries:
+      - zeze bitkisi
+      - zamioculcas
+      - paşa kılıcı
+      - dracaena
+      - areka palmiyesi

@@ -132,6 +132,12 @@ The six reporting datasets remain independent Jobs.
 
 Do not generalize legacy `search_term_view` live evidence to other resources or Performance Max.
 
+### Action-specific Google Ads conversions
+
+Schema-v4 action datasets use the reporting validator with immutable grain/window/date-basis Job identities. Require matching native account, SEARCH channel, advertiser timezone (canonical IANA equivalence while retaining the returned string), selected exact action resource, valid in-range date, and required grain keys. Duplicate native grain/action/date rows and mixed/opposite date-basis metric fields fail closed. Name/category are native observations; they do not confirm commercial purchases. Missing numeric observations remain null; provider-native zero remains zero.
+
+A successful empty SearchStream envelope is accepted as `NO_DATA` with no synthetic rows for absent actions/dates. Non-success HTTP responses preserve native bytes and query/status metadata as rejected evidence; recognized unsupported GAQL combinations are explicitly `UNSUPPORTED` in metadata and validation findings. Errors never become accepted empty data and trigger no automatic alternate query. Raw accepted bytes, action attribution, unique Job keys and existing provenance survive general Run export.
+
 ### Google Ads configuration
 
 Validate immutable source/dataset/resource/customer context, artifact ownership, raw SearchStream structure, and provider-native row semantics before accepting configuration evidence.
@@ -151,6 +157,12 @@ may validate a structurally valid, semantically valid zero-row SearchStream resu
 Configuration evidence fails closed. Ownership mismatches are `INVALID_SCHEMA`; invalid immutable Job context, dataset/resource mismatch, or provider-row semantic/type mismatch are `QUERY_MISMATCH`; unreadable or non-JSON artifacts are `ERROR_NOT_DATA`; malformed SearchStream envelopes are `INVALID_SCHEMA`.
 
 Missing evidence remains distinct from `false`, zero, empty string, or inferred values. Requested customer context must not be accepted as observed provider ownership without provider evidence.
+
+Absent or JSON-null `biddable` in otherwise-valid `CUSTOMER_CONVERSION_GOALS` and
+`CAMPAIGN_CONVERSION_GOALS` rows is nullable missing observation, not a
+`QUERY_MISMATCH` or `NO_DATA` condition. Literal booleans are preserved; present
+non-boolean values still cause `QUERY_MISMATCH`. Other required identity and
+semantic fields retain their existing strict validation.
 
 Authentication, connection, quota, rate-limit, network, and other acquisition failures remain operational outcomes rather than configuration dataset-quality results.
 
@@ -195,6 +207,26 @@ Operational provider resolver failures remain acquisition failures rather than d
 
 Deterministic fixtures and gates establish contract behavior only. They do not constitute live-provider acceptance.
 
+### Google Analytics 4 Content Performance metric groups
+
+Content raw v3 validates against its immutable source-owned metric schema. Ordered
+request groups must partition that exact contract into consecutive subsets of at
+most ten metrics. Each native page must carry its group index and expected offset;
+each group independently satisfies exact header names/types/order, row widths,
+consistent non-negative rowCount, page count and full returned-row coverage.
+
+Accept only COMPLETE acquisition with no failure marker and identical dimension-key
+coverage across all groups. Reject duplicate keys within a group (including across
+pages), missing groups/observations, conflicting provider metadata and partial
+acquisition. Preserve null for absent observations; never infer zero. NO_DATA
+requires every complete group to report no rows. A later failure's raw candidate is
+retained but INVALID_SCHEMA, producing the existing FAILED/VALIDATION_REJECTED
+lifecycle without accepting or successfully exporting partial data. Diagnostic
+findings expose only bounded collector group/offset/HTTP fields.
+
+Legacy Content v1/v2 and Paid Funnel retain their original contracts. Metric-list
+changes use a new immutable schema entry; they cannot reinterpret older artifacts.
+
 ### Keyword Planner API
 
 Validate keyword/request mapping, monthly year/month rows, nullable search metrics, competition/bid fields where returned, and raw provider evidence.
@@ -212,6 +244,11 @@ Imported provider change fields remain source-native evidence.
 ### İkas
 
 Validate the supported workbook/sheet/header contract, provider identifiers, production product/variant mapping, numeric/date handling, and blank stock/sale-price semantics.
+
+### Güncel Siparişler CSV
+
+Validate CSV framing and supported UTF text encoding only. Preserve original line endings, duplicates and values; accept single-column/header-only CSV without inferring order counts. Reject malformed quoting, inconsistent columns, binary input and invalid encoding. Acceptance does not verify anonymization or business correctness; the user supplies already-anonymized input.
+Accepted references must identify completed VALID orders raw evidence in the same Workspace. Reject missing/rejected/foreign/non-raw references and failed size/hash integrity. No interpretation, deduplication, aggregation, financial calculation, product matching or analysis.
 
 ### Bitkimark
 

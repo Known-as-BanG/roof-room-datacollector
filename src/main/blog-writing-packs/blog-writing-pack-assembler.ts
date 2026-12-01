@@ -3,6 +3,7 @@ import type {
   RunRecord,
 } from '../../shared/run-job';
 import type { BlogWritingPackV2Draft } from '../../shared/blog-writing-pack-v2-draft';
+import type { BlogWritingPackV2Requirements } from '../../shared/blog-writing-pack-v2-readiness';
 import type { BlogWritingPackV2SelectionIntent } from '../../shared/blog-writing-pack-v2-selection';
 import { resolveBlogWritingPackV2Selections } from './blog-writing-pack-v2-selection-resolver';
 import { parseBlogWritingPackV2Draft } from './blog-writing-pack-v2-draft';
@@ -261,6 +262,7 @@ export const assembleBlogWritingPackV2Draft = async (
     created_at: string;
     application_version: string;
     selection: BlogWritingPackV2SelectionIntent;
+    requirements?: BlogWritingPackV2Requirements;
   },
   dependencies: Parameters<typeof resolveBlogWritingPackV2Selections>[1],
 ): Promise<BlogWritingPackV2Draft> => {
@@ -277,5 +279,6 @@ export const assembleBlogWritingPackV2Draft = async (
     state: 'DRAFT',
     readiness_status: 'NOT_EVALUATED',
     selected_evidence: evidence,
+    ...(snapshot.requirements === undefined ? {} : { requirements: snapshot.requirements }),
   });
 };

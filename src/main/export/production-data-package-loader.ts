@@ -1,3 +1,4 @@
+import { normalizeActionConversionRows, googleAdsReportingJobKey } from '../sources/google-ads/action-conversions';
 import type { GscDateCoverageProvenance } from '../../shared/blog-writing-pack-v2-selection';
 import { parseGscDateCoverage } from '../sources/google-search-console/gsc-date-coverage';
 import { createHash } from 'node:crypto';
@@ -151,10 +152,13 @@ export class ProductionDataPackageLoader {
       if (matching.length !== 1 || !attempt || attempt.job_id !== job.job_id || attempt.execution_status !== 'COMPLETED'
         || attempt.candidate_artifact_id !== artifact.artifact_id || !validation
         || validation.validation_id !== attempt.validation_id || validation.run_id !== run_id || validation.job_id !== job.job_id || validation.artifact_id !== artifact.artifact_id
-        || validation.validation_status !== job.validation_status) throw new Error('Raw export Attempt/Validation identity is inconsistent.');
+        || validation.validation_status !== job.validation_status || validation.checks_failed !== 0) throw new Error('Raw export Attempt/Validation identity is inconsistent.');
       const metadata = await this.readExportAcquisition(job, artifact, attempt);
+      // Search Reporting acquisition time is the provider receipt when recorded; otherwise the artifact time is a labelled proxy.
+      const observedAt = job.source_id === GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID
+        ? metadata.response_received_at ?? artifact.created_at : artifact.created_at;
       let parsed: ReturnType<ProductionDataPackageLoader['parseDataset']> | undefined;
-      try { parsed = this.parseDataset(job, artifact, bytes); } catch {
+      try { parsed = this.parseDataset(job, artifact, bytes, observedAt); } catch {
         // Raw acceptance and byte integrity do not depend on an optional row adapter.
       }
       const declaredType = job.source_context?.dataset_type;
@@ -166,15 +170,20 @@ export class ProductionDataPackageLoader {
           validation_status: validation.validation_status, raw_artifact_id: artifact.artifact_id,
           raw_artifact_filename: artifact.filename, raw_artifact_media_type: artifact.media_type,
           raw_artifact_byte_size: artifact.byte_size, raw_artifact_sha256: artifact.sha256,
-          acquired_at: artifact.created_at, requested_context: safeDataPackageContext(job.source_context),
-          ...(job.source_id === GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID ? { snapshot_observed_at: artifact.created_at } : {}),
+          acquired_at: observedAt, requested_context: safeDataPackageContext(job.source_context),
+          // Historical Google Ads artifacts without a receipt keep the artifact-time proxy label; never backfilled.
+          ...(job.source_id === GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID || job.source_id === GOOGLE_ADS_CONFIGURATION_SOURCE_ID ? {
+            artifact_created_at: artifact.created_at,
+            acquisition_timestamp_origin: metadata.response_received_at ? 'PROVIDER_RESPONSE_RECEIPT' : 'ARTIFACT_CREATED_AT_PROXY_NO_PROVIDER_RECEIPT',
+          } : {}),
+          ...(job.source_id === GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID ? { snapshot_observed_at: observedAt } : {}),
         } });
       raw.files.push({ bytes, run_id, workspace_id: run.workspace_id, source_id: job.source_id,
         dataset_type: typeof declaredType === 'string' ? declaredType : parsed?.dataset_type ?? null,
         job_id: job.job_id, job_key: job.job_key, attempt_id: attempt.attempt_id, attempt_number: artifact.attempt_number,
         artifact_id: artifact.artifact_id, validation_id: validation.validation_id, validation_status: validation.validation_status,
         filename: artifact.filename, media_type: artifact.media_type, byte_size: artifact.byte_size, sha256: artifact.sha256!,
-        acquired_at: artifact.created_at, requested_context: safeDataPackageContext(job.source_context),
+        acquired_at: observedAt, requested_context: safeDataPackageContext(job.source_context),
         acquisition_context: metadata.context, acquisition_metadata_sha256: metadata.sha256,
         normalization_status: parsed ? 'AVAILABLE' : 'UNAVAILABLE',
       });
@@ -194,7 +203,7 @@ export class ProductionDataPackageLoader {
     }
   }
 
-  private async readExportAcquisition(job: JobRecord, artifact: ArtifactRecord, attempt: AttemptRecord): Promise<{ context: unknown; sha256: string | null }> {
+  private async readExportAcquisition(job: JobRecord, artifact: ArtifactRecord, attempt: AttemptRecord): Promise<{ context: unknown; sha256: string | null; response_received_at: string | null }> {
     const relative = `${job.source_id}/metadata/${createAttemptDocumentFilename(job.job_key, artifact.attempt_number, 'metadata')}`;
     const filename = this.storage.resolveRunRelativePath(job.run_id, relative);
     let bytes: Uint8Array;
@@ -203,7 +212,7 @@ export class ProductionDataPackageLoader {
       if (!(await lstat(filename)).isFile()) throw new Error('Export acquisition metadata is not a regular file.');
       bytes = new Uint8Array(await readFile(filename));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { context: null, sha256: null };
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { context: null, sha256: null, response_received_at: null };
       throw error;
     }
     const metadata = asObject(decodeJson(bytes, 'Export acquisition metadata'), 'Export acquisition metadata');
@@ -213,7 +222,14 @@ export class ProductionDataPackageLoader {
       || metadata.validation_status !== job.validation_status
       || metadata.schema_version === 2 && (metadata.attempt_id !== attempt.attempt_id || metadata.job_key !== job.job_key
         || !isDeepStrictEqual(metadata.source_context, job.source_context))) throw new Error('Export acquisition metadata identity is inconsistent.');
-    return { context: safeDataPackageContext(metadata.acquisition_metadata ?? null), sha256: createHash('sha256').update(bytes).digest('hex') };
+    // Only a collector-observed receipt counts; absent or malformed receipt evidence stays unknown (null), never backfilled.
+    const acquisition = metadata.acquisition_metadata;
+    const receipt = acquisition && typeof acquisition === 'object' && !Array.isArray(acquisition)
+      && (acquisition as Record<string, unknown>).response_received_at_origin === 'COLLECTOR_OBSERVED_RESPONSE_RECEIPT'
+      && typeof (acquisition as Record<string, unknown>).response_received_at === 'string'
+      && Number.isFinite(Date.parse((acquisition as Record<string, unknown>).response_received_at as string))
+      ? (acquisition as Record<string, string>).response_received_at : null;
+    return { context: safeDataPackageContext(metadata.acquisition_metadata ?? null), sha256: createHash('sha256').update(bytes).digest('hex'), response_received_at: receipt };
   }
 
   async loadRunDatasets(run_id: string): Promise<DataPackageInputDataset[]> {
@@ -371,7 +387,10 @@ export class ProductionDataPackageLoader {
         raw_artifact_sha256: artifact.sha256,
         acquired_at: artifact.created_at,
         ...(job.source_id === GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID
-          ? { snapshot_observed_at: artifact.created_at }
+          ? {
+            snapshot_observed_at: artifact.created_at, artifact_created_at: artifact.created_at,
+            acquisition_timestamp_origin: 'ARTIFACT_CREATED_AT_PROXY_NO_PROVIDER_RECEIPT',
+          }
           : {}),
         requested_context: safeContext(job.source_context),
       },
@@ -413,6 +432,7 @@ export class ProductionDataPackageLoader {
     job: JobRecord,
     artifact: ArtifactRecord,
     bytes: Uint8Array,
+    observedAt: string = artifact.created_at,
   ): { dataset_type: string; rows: Array<Record<string, unknown>> } {
     switch (job.source_id) {
       case 'google-trends': {
@@ -426,6 +446,7 @@ export class ProductionDataPackageLoader {
             query: value.query,
             geography_label: value.geography_label,
             relative_interest: value.relative_interest,
+            relative_interest_bound: value.relative_interest_bound ?? null,
           }))),
         };
       }
@@ -486,8 +507,13 @@ export class ProductionDataPackageLoader {
       }
       case GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID: {
         const context = requireGoogleAdsReportingJobContext(job.source_context);
-        if (job.job_key !== context.dataset_type) {
+        if (job.job_key !== googleAdsReportingJobKey(context)) {
           throw new Error('Google Ads reporting Job key does not match the dataset.');
+        }
+        if (context.dataset_schema_version === 4) {
+          return { dataset_type: context.dataset_type, rows: jsonRows(normalizeActionConversionRows(
+            decodeJson(bytes, 'Google Ads action conversions accepted artifact'), context,
+          ).map(row => ({ ...row, snapshot_observed_at: observedAt }))) };
         }
         const providerRows = flattenGoogleAdsSearchStream(
           decodeJson(bytes, 'Google Ads SEARCH reporting accepted artifact'),
@@ -512,7 +538,7 @@ export class ProductionDataPackageLoader {
           dataset_type: context.dataset_type,
           rows: jsonRows(normalized.map((row) => ({
             ...row,
-            snapshot_observed_at: artifact.created_at,
+            snapshot_observed_at: observedAt,
           }))),
         };
       }

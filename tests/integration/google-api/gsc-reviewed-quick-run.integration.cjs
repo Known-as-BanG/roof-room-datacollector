@@ -800,6 +800,7 @@ test('GSC-DATE-COVERAGE-001: companion final dates survive native validation, me
     if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'synthetic', expires_in: 3600 });
     const body = JSON.parse(options.body); requests.push({ url, body });
     if (body.dimensions[0] !== 'date') return Response.json(queryPage);
+    if (body.dataState === 'all') return Response.json({ rows: [], metadata: { first_incomplete_date: '2026-10-01' } });
     const start = Date.parse(`${body.startDate}T00:00:00.000Z`);
     return Response.json({ rows: Array.from({ length: 28 }, (_, index) => ({ keys: [new Date(start + index * 86400000).toISOString().slice(0, 10)], clicks: 0, impressions: 1, ctr: 0, position: 2 })) });
   };
@@ -821,9 +822,19 @@ test('GSC-DATE-COVERAGE-001: companion final dates survive native validation, me
   assert.equal(proof.request.search_type, 'web'); assert.equal(proof.request.data_state, 'final');
   assert.deepEqual([proof.request.start_date, proof.request.end_date], [job.source_context.requested_date_start, job.source_context.requested_date_end]);
   assert.equal(proof.raw_response.rows.length, 28);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
   assert.ok(requests.every((request) => request.url.includes(`/sites/${encodeURIComponent(selectedProperty)}/searchAnalytics/query`)));
-  assert.equal(requests[1].body.dataState, 'final');
+  assert.equal(requests[0].body.dataState, 'final');
+  assert.equal(proof.schema_version, 2);
+  assert.equal(requests[1].body.dataState, 'all');
+  assert.equal(requests[1].body.startDate, job.source_context.requested_date_start);
+  assert.equal(requests[1].body.endDate, '2026-10-01');
+  assert.deepEqual(requests[2].body.dimensions, ['query', 'page']);
+  assert.equal(proof.query_page_request_started_at, instant);
+  assert.equal(proof.query_page_request_started_at_origin, 'COLLECTOR_OBSERVED_REQUEST_START');
+  assert.equal(proof.finality_probe.request.site_url, selectedProperty);
+  assert.equal(proof.finality_probe.response_received_at, instant);
+  assert.deepEqual(proof.finality_probe.raw_response, { rows: [], metadata: { first_incomplete_date: '2026-10-01' } });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directories.runs, job.run_id, artifact.relative_path))), [queryPage]);
 });
 
@@ -850,7 +861,8 @@ test('GSC-PROPERTY-BINDING-001: desktop rejects missing, invalid, changed and co
     const conflict = structuredClone(draft); conflict.reusable_configuration.sources[SOURCE].date_ranges = date_ranges;
     assert.equal((await controller.reviewDraft(conflict)).can_start, false, 'Managed reconstruction cannot erase a conflicting Job property.');
   }
-  for (const task of DESKTOP_TASK_CATALOG.filter((entry) => entry.source_id === SOURCE)) {
+  // Finality discovery/report tasks have their own proof-gated Review tests.
+  for (const task of DESKTOP_TASK_CATALOG.filter((entry) => entry.source_id === SOURCE && entry.date_policy !== undefined)) {
     const input = structuredClone(draft); Object.assign(input.reusable_configuration.sources[SOURCE], { task_id: task.task_id, date_policy: task.date_policy });
     const reviewed = await controller.reviewDraft(input); assert.equal(reviewed.can_start, true, task.task_id);
     assert.equal(reviewed.reviewed_draft.resolved_configuration.sources[SOURCE].site_url, config.site_url);

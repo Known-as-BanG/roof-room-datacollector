@@ -48,6 +48,43 @@ Explicit, separate, minimal, quota-aware proof of current provider behavior.
 
 Never routine regression.
 
+Google Ads customer metadata uses
+`tests/integration/google-api/run-customer-metadata-test.sh`: strict mock-only
+request/context/parser checks plus disposable SQLite Core acquisition, validation,
+reopen and accepted-reference integrity/lineage rejection. Missing/conflicting
+observations retain rejected Attempt evidence. This gate never reads production
+credentials, calls providers, imports production captures or proves live acceptance.
+
+Growth dual-window planning uses
+`tests/integration/google-api/run-growth-search-terms-test.sh`: disposable Core
+metadata evidence, accepted-reference validation, explicit account binding,
+missing/invalid/conflicting/tampered proof, membership drift, account-calendar
+midnight/month/leap/DST boundaries under a different host timezone, frozen
+next-day Start and tamper rejection, distinct 7/30 Job/raw identities and
+independent mocked collection outcomes. Existing standalone Ads Review and
+metadata gates, desktop multi-source flow, and preset catalog/seed regressions
+cover compatibility. No production evidence or credentials are used.
+
+The six-report W30 desktop task uses the same Growth gate for exactly six unchanged v2 native Job/query identities, owning account and ACCEPTED timezone evidence, zero-write Review, saved-preset preservation, scope tampering, same-day Start and expiry/account drift after asynchronous proof reading. `bash tests/integration/app/run-six-report-review-ui-test.sh` exercises the actual React renderer with the controller and synthetic readiness/proof: successful scope/query display and a blocked metadata Review, without Start or writes. This localhost test is not packaged or provider acceptance. Any optional packaged check follows section 18 and records credential/readiness limitations separately.
+
+The W7, WP30 and W90 six-SEARCH window tasks are covered by `bash tests/integration/app/run-six-report-windows-test.sh` (resolved dates and six schema-v2 Jobs), by the Growth gate's per-window Review/Start freeze tests, and by the three renderer reachability checks in `bash tests/integration/app/run-six-report-review-ui-test.sh`. All are offline; none is packaged or provider acceptance.
+
+Explicit Google Ads periods use `bash tests/integration/google-api/run-google-ads-explicit-period-reporting-test.sh` (exact request dates, account-timezone completed-day status), `bash tests/integration/export/run-google-ads-evidence-export-test.sh` (CSV/XLSX rows, null versus zero, pending labels, separate actions) and `bash tests/integration/app/run-explicit-period-review-test.sh` (controller Review, tamper and next-day rejection, SQLite reservation). No live provider is used.
+
+Action-specific conversion reporting uses `bash tests/integration/google-api/run-google-ads-action-conversions-test.sh` for strict v4 input/query/parser rules, null-versus-zero, date-basis isolation, ownership/grain/date checks and disposable Core → persisted raw → validation → reopen → actual normalized/raw export. It preserves independent rejected native unsupported errors and accepted NO_DATA without fallback or fabricated rows. `bash tests/integration/app/run-action-conversions-review-test.sh` covers accepted action reference integrity/lineage, 18 frozen scopes, advertiser-local W7/W30/WP30, leap boundary, actual SQLite Start reservation, tampered action/basis/account/proof/source set and next-day rejection. `bash tests/integration/app/run-action-conversions-ui-test.sh` exercises the actual renderer with real controller connection views, native action names/categories, all selected Jobs and blocked evidence; Start/provider/preset writes are forbidden there. No gate imports production evidence or accesses providers. Direct six-report source/validation/Review regressions protect legacy schemas without a broad suite.
+
+Change History configuration uses the same disposable ACCEPTED metadata fixtures
+in `run-growth-search-terms-test.sh` for account timezone versus a different host
+timezone, invalid/expired/overlong/mixed periods, proof integrity/conflicts,
+Review/Start tampering, eligible next-day Start and expiry during asynchronous
+proof reading. `google-ads-change-history/run-google-ads-change-history-gate.sh`
+checks the six-field absolute GAQL, exclusive next-day bound, required LIMIT,
+end-day/fractional-second/month/leap/year boundaries, pre-request expiry and
+missing timezone proof, and 9999/10000/10001-row coverage behavior. The validator
+test sums multiple envelopes and preserves rejected raw bytes. Deterministic
+checks establish configuration behavior, not live API acceptance or web-history
+completeness. No normal test reads production metadata or calls Google Ads.
+
 ---
 
 ## 3. Verification-depth rule
@@ -112,7 +149,7 @@ Normal unit, integration, regression, release-gate, and CI commands must not cal
 - GSC;
 - Google Ads;
 - Keyword Planner;
-- SerpApi;
+- SerpApi (legacy source, offline contract v2 and real-controller Review runners: `tests/integration/serpapi/run-serpapi-v2-contract-test.sh` and `run-serpapi-v2-review-test.sh`);
 - any future provider.
 
 A live command must be:
@@ -170,6 +207,17 @@ Use fake source-neutral collaborators where provider behavior is irrelevant.
 
 ## 8. Source coverage
 
+Managed GSC prerequisites use `tests/integration/google-api/run-gsc-finalized-review-test.sh`
+and `tests/integration/app/run-gsc-finalized-review-ui-test.sh`. Reuse the existing
+injected ApiRequester and real disposable SQLite/Core source/validator lifecycle:
+test exact-scope reuse and authorized refresh, refusal/readiness/provider failures,
+LOW_DATA/rejected native evidence, delayed concurrent reads, post-consent and late
+Products-check drift, tampered/raw-repackaged Start, unchanged historical records,
+Saved Presets and Last Run Settings. The real renderer checks updated Review in
+all three Start consumers without report reservation. No live provider or
+production credential/data access belongs in these gates. Packaged native consent
+and provider acceptance remain separate explicitly authorized checks.
+
 Each implemented source adds only the tests needed for its own contract:
 
 - request/input mapping;
@@ -202,9 +250,42 @@ Mock/sanitize requests, pagination/streaming, responses, auth/quota mapping, can
 
 Use controlled fixture files for path validation, original-byte preservation, format detection, encoding/workbook parsing, malformed input, null semantics.
 
+Persistent İkas lifecycle: `NODE_OPTIONS=--experimental-sqlite bash
+tests/integration/file-import/run-ikas-reviewed-file-import-test.sh` covers actual
+disposable Core import, active-pointer persistence/reopen, no-file Review, strict
+IPC, explicit historical activation, failed/cancelled/successful replacement,
+Workspace isolation, corruption, frozen Start, local-calendar/DST age without
+expiration, original Blog membership and Run-scoped export isolation. Pending
+explicit import intent survives database/application restart and sibling retry.
+The mixed-import case also publishes/reloads actual Blog v1 dataset, workbook and
+manifest files: original-import Products rows/provenance are retained, the mixed
+Run reports Products MISSING with an empty Products worksheet, and explicit v2
+membership retains the original identity while incomplete fields block publication.
+`NODE_OPTIONS=--experimental-sqlite bash
+tests/integration/app/run-ikas-snapshot-ui-test.sh` exercises actual React,
+handler/controller and synthetic accepted evidence: explicit activation, 0/7-day
+timestamp display, restart, no-picker Review, Workspace switch and invalid evidence.
+Quick Run, Home preset and preset-editor Review distinguish executable Jobs from
+reused accepted import identity and explain the Run-export/Blog-selection boundary;
+invalid evidence must not be presented as accepted reuse.
+It blocks external requests and never presses Start/imports/reads credentials.
+These gates do not open production storage or establish packaged acceptance.
+
 ### HTTP/XML
 
 Use fixtures or local HTTP for content mismatch, XML parsing, relationships, duplicates, optional fields, raw-response preservation.
+
+GA4 Content metric batching uses `bash tests/integration/google-analytics-4/run-google-analytics-4-gate.sh`
+(request/source-runtime/validation/parser compatibility plus the batching subgate).
+Synthetic cases cover 8/10/13/20/21/35 metrics, invalid configurations, independent
+pagination, key-based joins, absent/zero observations, duplicates, exact group/schema
+provenance, NO_DATA and later-group HTTP/transport failure. Future metric-schema
+fixtures must keep saved v2/v3 evidence readable. The Blog GA4 compliance gate
+protects legacy field meanings/presence. The general raw-evidence export gate uses
+disposable SQLite Runs for grouped native/normalized export and rejected partial
+candidates in one failed Attempt. No gate reads production state/credentials or
+calls a live provider. Use the existing Node 24 runtime (or the required SQLite
+flag on older Node) for SQLite integration; no runtime installation is needed.
 
 ### Third-party API
 
@@ -361,7 +442,9 @@ Packaged QA is explicit and separate from routine deterministic/release gates.
 First run `bash tests/integration/app/run-packaged-qa-isolation-test.sh` and the
 directly affected regressions. Before `npm run package -- --platform=darwin --arch=arm64`,
 check that its output target does not overwrite an existing build and preserve any
-existing generated `.vite` files. Keep the approved local ad-hoc signing settings;
+existing generated `.vite` files. Keep the approved local ad-hoc signing settings for QA builds (the installed
+production app may be signed with the user's local Apple Development identity through
+`ROOFROOM_MAC_SIGN_IDENTITY` so the keychain grant survives reinstalls);
 do not use make, publish, Developer ID signing or notarization for this check.
 
 Independently inspect the actual packaged `app.asar` startup order: QA isolation
@@ -394,3 +477,31 @@ Keep runtime/export receipts, raw evidence and screenshots in the disposable roo
 for review. Only launcher-owned QA processes may be stopped. General export has no
 dedicated open/reveal action; do not claim those interactions from another flow.
 Packaged synthetic delivery never establishes live-provider or release acceptance.
+
+The three-fix Collector v1 integration uses
+`bash tests/integration/app/run-collector-v1-integration-test.sh`: injected Ads
+responses and an opaque CSV share one disposable persisted Run. Its explicit
+`packaged-collector-v1.acceptance.cjs <compiled-build-root> <candidate-root>`
+companion uses that reviewed candidate, real renderer/IPC and native destination
+selection to check both export modes, missing/null goals, rejected HTTP evidence,
+byte/provenance integrity, overwrite refusal and normal Quit. It seeds evidence
+with compiled sources/Core; it does not establish packaged provider acquisition.
+Use absolute arguments and the project dependency path for the compiled modules.
+
+
+`bash tests/integration/app/run-ads-b-trends-binding-test.sh` verifies the saved
+Ads B versioned binding, exact groups/settings, unbound defaults, unpersisted markers,
+multi-source Job planning, copied/renamed and legacy preset ownership, and Start
+tamper rejection. It uses synthetic state and intercepts reservation.
+`bash tests/integration/app/run-preset-duplication-ui-test.sh` uses the real renderer
+with the real controller and synthetic storage to verify visible saved-source flags,
+Save/Duplicate/Review consistency, one-source/five-Job planning, and retained
+original/Keyword Planner/orders configuration. Only localhost is permitted; no
+provider, import, export or production Run is created.
+
+
+`bash tests/integration/app/run-trends-only-start-test.sh` verifies real disposable
+SQLite Review/Start with retained disabled Growth settings (no Ads connection or
+metadata dependency), exact five Trends Jobs, active Growth authorization, stale
+proof/account/scope rejection and Trends tamper rejection. No collector executor
+or provider is instantiated; synthetic reservations never touch production.

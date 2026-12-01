@@ -342,6 +342,9 @@ async function main() {
   assert.equal(campaignDataset.provenance.validation_status, 'VALID');
   assert.equal(campaignDataset.provenance.acquired_at, '2026-09-19T12:00:01.000Z');
   assert.equal(campaignDataset.provenance.snapshot_observed_at, '2026-09-19T12:00:01.000Z');
+  // Search Reporting has no provider receipt time; the artifact time must not pass as an observed acquisition time.
+  assert.equal(campaignDataset.provenance.artifact_created_at, '2026-09-19T12:00:01.000Z');
+  assert.equal(campaignDataset.provenance.acquisition_timestamp_origin, 'ARTIFACT_CREATED_AT_PROXY_NO_PROVIDER_RECEIPT');
   assert.equal(campaignDataset.provenance.raw_artifact_sha256.length, 64);
   assert.equal(campaignDataset.provenance.requested_context.dataset_type, 'CAMPAIGN_PERFORMANCE');
   const originalCampaignContext = campaignJob.source_context;

@@ -1,5 +1,6 @@
+import { snapshotBlogWritingPackV2Requirements } from './blog-writing-pack-v2-requirements';
 import { SitemapContextError } from '../sources/bitkimark/bitkimark-sitemap-field-inspector';
-import { SerpApiContextError, SERP_SNAPSHOT_OPEN_REQUIREMENTS } from '../sources/serpapi/serpapi-field-inspector';
+import { SerpApiContextError } from '../sources/serpapi/serpapi-field-inspector';
 import { GoogleAnalytics4EvidenceError } from '../sources/google-analytics-4/google-analytics-4-field-inspector';
 import { IkasProductsContextError } from '../sources/ikas/ikas-products-field-inspector';
 import { KeywordPlannerEvidenceError } from '../sources/google-ads/keyword-planner-field-inspector';
@@ -19,59 +20,6 @@ import { resolveBlogWritingPackV2Selections } from './blog-writing-pack-v2-selec
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 );
-const exactKeys = (value: Record<string, unknown>, keys: string[]): boolean => (
-  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
-);
-const requirementIds = (value: unknown): value is string[] => (
-  Array.isArray(value) && value.every((item) => typeof item === 'string' && item.trim().length > 0)
-  && new Set(value).size === value.length
-);
-const dateValue = (value: unknown): number => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return NaN;
-  const parsed = Date.parse(`${value}T00:00:00.000Z`);
-  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value ? parsed : NaN;
-};
-
-const snapshotRequirements = (input: BlogWritingPackV2Requirements): BlogWritingPackV2Requirements => {
-  const value: unknown = JSON.parse(JSON.stringify(input));
-  if (
-    !isRecord(value) || !exactKeys(value, ['requirements_version', 'recipe_version', 'datasets', 'gsc_requested_dates', ...['ads_requested_dates', 'keyword_planner_scope', 'ga4_requested_dates'].filter((key) => Object.hasOwn(value, key))])
-    || value.requirements_version !== 1 || value.recipe_version !== 2 || !isRecord(value.datasets)
-  ) throw new Error('Blog v2 requirements profile is invalid.');
-  for (const [dataset, requirements] of Object.entries(value.datasets)) {
-    if (
-      !(BLOG_WRITING_PACK_V2_MANDATORY_DATASETS as readonly string[]).includes(dataset)
-      || !isRecord(requirements) || !exactKeys(requirements, ['open_decisions', 'required_source_changes'])
-      || !requirementIds(requirements.open_decisions) || !requirementIds(requirements.required_source_changes)
-    ) throw new Error('Blog v2 dataset requirements are unsupported or invalid.');
-  }
-  const dates = value.gsc_requested_dates;
-  if (dates !== null && (
-    !isRecord(dates) || !exactKeys(dates, ['start_date', 'end_date'])
-    || !Number.isFinite(dateValue(dates.start_date)) || !Number.isFinite(dateValue(dates.end_date))
-    || dateValue(dates.end_date) - dateValue(dates.start_date) !== 27 * 86_400_000
-  )) throw new Error('Blog v2 GSC requirements must specify exactly 28 inclusive calendar dates.');
-  const adsDates = value.ads_requested_dates;
-  if (adsDates !== null && adsDates !== undefined && (
-    !isRecord(adsDates) || !exactKeys(adsDates, ['start_date', 'end_date'])
-    || !Number.isFinite(dateValue(adsDates.start_date)) || !Number.isFinite(dateValue(adsDates.end_date))
-    || dateValue(adsDates.end_date) < dateValue(adsDates.start_date)
-  )) throw new Error('Blog v2 Ads requirements must specify valid ordered calendar endpoints.');
-  const scope = value.keyword_planner_scope;
-  if (scope !== null && scope !== undefined && (
-    !isRecord(scope) || !exactKeys(scope, ['requested_date_start', 'requested_date_end', 'country_code', 'language_code', 'keyword_plan_network'])
-    || !Number.isFinite(dateValue(scope.requested_date_start)) || !Number.isFinite(dateValue(scope.requested_date_end))
-    || dateValue(scope.requested_date_end) < dateValue(scope.requested_date_start)
-    || !['country_code', 'language_code', 'keyword_plan_network'].every((key) => typeof scope[key] === 'string' && (scope[key] as string).trim().length > 0)
-  )) throw new Error('Blog v2 Keyword Planner requirements scope is invalid.');
-  const ga4Dates = value.ga4_requested_dates;
-  if (ga4Dates !== null && ga4Dates !== undefined && (
-    !isRecord(ga4Dates) || !exactKeys(ga4Dates, ['start_date', 'end_date'])
-    || !Number.isFinite(dateValue(ga4Dates.start_date)) || !Number.isFinite(dateValue(ga4Dates.end_date))
-    || dateValue(ga4Dates.end_date) < dateValue(ga4Dates.start_date)
-  )) throw new Error('Blog v2 GA4 requirements must specify valid ordered calendar endpoints.');
-  return value as unknown as BlogWritingPackV2Requirements;
-};
 
 export const evaluateBlogWritingPackV2Readiness = async (
   input: { package_id: string; workspace_id: string; requirements: BlogWritingPackV2Requirements; evaluated_at?: string; evaluation_phase?: 'PUBLICATION' },
@@ -80,7 +28,7 @@ export const evaluateBlogWritingPackV2Readiness = async (
     loader: Pick<ProductionDataPackageLoader, 'verifyAcceptedJobArtifact' | 'readAcceptedJobArtifact'>;
   },
 ): Promise<BlogWritingPackV2ReadinessEvaluation> => {
-  const requirements = snapshotRequirements(input.requirements);
+  const requirements = snapshotBlogWritingPackV2Requirements(input.requirements);
   const evaluatedAt = input.evaluated_at;
   const publicationAt = input.evaluation_phase === 'PUBLICATION' ? evaluatedAt : undefined;
   if (input.evaluation_phase === 'PUBLICATION' && (typeof publicationAt !== 'string'
@@ -90,10 +38,14 @@ export const evaluateBlogWritingPackV2Readiness = async (
   }
   const draft = await dependencies.store.readDraft(input.package_id);
   if (draft.workspace_id !== input.workspace_id) throw new Error('Blog v2 draft is outside the selected Workspace.');
+  if (draft.requirements !== undefined && !isDeepStrictEqual(draft.requirements, requirements)) {
+    throw new Error('Blog v2 frozen requirements cannot change during evaluation or publication.');
+  }
   const blockers: BlogWritingPackV2ReadinessBlocker[] = [];
   const field_checks: BlogWritingPackV2ReadinessEvaluation['field_checks'] = [];
   const verified = new Set<BlogWritingPackV2ResolvedEvidence>();
   const usable = new Set<BlogWritingPackV2ResolvedEvidence>();
+  const coveredTerms = new Map<BlogWritingPackV2ResolvedEvidence, string[]>();
   const add = (
     dataset_type: string, evidence: BlogWritingPackV2ResolvedEvidence[],
     code: BlogWritingPackV2ReadinessBlocker['code'], requirement_id: string,
@@ -153,6 +105,7 @@ export const evaluateBlogWritingPackV2Readiness = async (
           : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(loaded.bytes)), loaded.requested_context, evidence.acquired_at, publicationAt ?? draft.created_at,
         { acquisition: loaded.serp_acquisition, evaluated_at: evaluatedAt === undefined ? draft.created_at : evaluatedAt,
           reference_origin: publicationAt !== undefined ? 'PACKAGE_CREATED_AT' : evaluatedAt === undefined ? 'DRAFT_CREATED_AT' : 'EXPLICIT_DRAFT_EVALUATION' }, publicationAt, loaded.gsc_date_coverage_evidence);
+      if (usable.has(evidence) && inspected.covered_terms !== undefined) coveredTerms.set(evidence, inspected.covered_terms);
       field_checks.push({ run_id: evidence.run_id, job_id: evidence.job_id, artifact_id: evidence.artifact_id,
         dataset_type: evidence.dataset_type, row_count: inspected.rows.length, fields: inspected.fields,
         ...(inspected.serp_provenance ? { serp_provenance: inspected.serp_provenance } : {}),
@@ -275,10 +228,20 @@ export const evaluateBlogWritingPackV2Readiness = async (
           'Current source capability is insufficient.', 'Implement and verify a separately approved source extension.');
       }
     }
-    if (dataset_type === 'GOOGLE_SERP' && evidence.length > 0) {
-      for (const [requirement_id, actual] of Object.entries(SERP_SNAPSHOT_OPEN_REQUIREMENTS)) {
-        add(dataset_type, evidence, 'DECISION_REQUIRED', requirement_id, 'Explicit approved Blog SERP semantics and scope', actual,
-          'Approve the exact unresolved requirement before coverage can pass; preserve all source observations and provenance.');
+    let required_set_coverage: BlogWritingPackV2ReadinessEvaluation['datasets'][number]['required_set_coverage'];
+    if (dataset_type === 'GOOGLE_SERP' || dataset_type === 'KEYWORD_HISTORICAL_METRICS') {
+      const required = (dataset_type === 'GOOGLE_SERP' ? draft.requirements?.serp_queries : draft.requirements?.keyword_planner_keywords) ?? null;
+      const observed = [...new Set(evidence.flatMap((item) => coveredTerms.get(item) ?? []))];
+      const missing = required === null ? [] : required.filter((term) => !observed.includes(term));
+      required_set_coverage = { status: required === null ? 'UNRESOLVED' : missing.length > 0 ? 'MISSING' : 'SATISFIED',
+        required: required === null ? null : [...required], observed, missing };
+      const requirement_id = dataset_type === 'GOOGLE_SERP' ? 'query_coverage' : 'keyword_coverage';
+      if (required === null && evidence.length > 0) {
+        add(dataset_type, evidence, 'DECISION_REQUIRED', requirement_id, 'An explicit required set frozen with this draft and evidence selection',
+          'No required set is frozen in this draft.', 'Explicitly select required terms and evidence in a new draft; no universal set is assumed.');
+      } else if (missing.length > 0) {
+        add(dataset_type, evidence, 'FIELD_OBSERVATION_REQUIRED', requirement_id, 'Observed coverage of every explicitly selected required term',
+          JSON.stringify({ missing }), 'Select compatible observed evidence in a new draft; requested terms alone cannot supply missing observations.');
       }
     }
     if (dataset_type === 'SITEMAP_URLS' && evidence.length > 0) {
@@ -292,11 +255,6 @@ export const evaluateBlogWritingPackV2Readiness = async (
         'Approve product freshness semantics; do not reinterpret acquisition time as provider observation time.');
     }
     if (dataset_type === 'KEYWORD_HISTORICAL_METRICS') {
-      if (evidence.length > 0) {
-        add(dataset_type, evidence, 'DECISION_REQUIRED', 'keyword_coverage', 'An approved Blog keyword set and per-Job coverage policy',
-          'Blog keyword completeness rules are unspecified.',
-          'Define required keyword coverage explicitly; do not assume one Job or a union of Jobs is complete.');
-      }
       const scope = requirements.keyword_planner_scope;
       if (scope === null || scope === undefined) {
         add(dataset_type, evidence, 'DECISION_REQUIRED', 'keyword_planner_scope', 'Explicit approved Blog historical and request scope',
@@ -353,6 +311,7 @@ export const evaluateBlogWritingPackV2Readiness = async (
     }
     return {
       dataset_type, selected_count: evidence.length, usable_count: evidence.filter((item) => usable.has(item)).length,
+      ...(required_set_coverage === undefined ? {} : { required_set_coverage }),
       coverage_status: evidence.length === 0 ? 'MISSING'
         : blockers.some((blocker) => blocker.dataset_type === dataset_type) ? 'BLOCKED' : 'SATISFIED',
     };

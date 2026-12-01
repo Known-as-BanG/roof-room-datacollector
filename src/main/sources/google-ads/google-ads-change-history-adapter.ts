@@ -40,8 +40,8 @@ export const normalizeGoogleAdsChangeHistoryRows = (
       );
     }
 
-    const changeEvent =
-      (item as { change_event?: unknown }).change_event;
+    const providerRow = item as Record<string, unknown>;
+    const changeEvent = providerRow.change_event ?? providerRow.changeEvent;
 
     if (
       typeof changeEvent !== 'object'
@@ -59,32 +59,32 @@ export const normalizeGoogleAdsChangeHistoryRows = (
     return {
       change_date_time:
         requireStringField(
-          event.change_date_time,
+          event.change_date_time ?? event.changeDateTime,
           'change_date_time',
         ),
       user_email:
         requireStringField(
-          event.user_email,
+          event.user_email ?? event.userEmail,
           'user_email',
         ),
       client_type:
         requireStringField(
-          event.client_type,
+          event.client_type ?? event.clientType,
           'client_type',
         ),
       change_resource_type:
         requireStringField(
-          event.change_resource_type,
+          event.change_resource_type ?? event.changeResourceType,
           'change_resource_type',
         ),
       change_resource_name:
         requireStringField(
-          event.change_resource_name,
+          event.change_resource_name ?? event.changeResourceName,
           'change_resource_name',
         ),
       resource_change_operation:
         requireStringField(
-          event.resource_change_operation,
+          event.resource_change_operation ?? event.resourceChangeOperation,
           'resource_change_operation',
         ),
     };

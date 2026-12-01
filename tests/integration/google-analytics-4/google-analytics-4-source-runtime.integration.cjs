@@ -97,6 +97,7 @@ const responseFor = ({
     const rawBodies = [
       '{ "rowCount":0, "rows":[] }',
       '{"rowCount":0,"rows":[]}',
+      '{"rowCount":0,"rows":[]}',
     ];
 
     const source = new GoogleAnalytics4Source(
@@ -120,6 +121,8 @@ const responseFor = ({
       [
         'GA4_CONTENT_PERFORMANCE',
         'GA4_PAID_FUNNEL',
+        'GA4_PAID_FUNNEL_V2',
+        'GA4_PAID_FUNNEL_V2_CAMPAIGN_ENGAGEMENT',
       ],
     );
 
@@ -157,19 +160,25 @@ const responseFor = ({
     );
 
     assert.deepEqual(contentArtifact, {
-      bundle_schema_version: 2,
+      bundle_schema_version: 3,
       dataset_type: 'GA4_CONTENT_PERFORMANCE',
       request: {
         property_id: '123456789',
         start_date: '2026-10-01',
         end_date: '2026-10-07',
         limit: 250000,
+        metric_groups: [
+          ['activeUsers','sessions','engagedSessions','engagementRate','keyEvents','itemViewEvents','addToCarts','checkouts','ecommercePurchases','transactions'],
+          ['purchaseRevenue','totalUsers','userEngagementDuration'],
+        ],
       },
+      acquisition: { status: 'COMPLETE' },
       pages: [{
+        metric_group_index: 0,
         offset: 0,
         raw_body_text:
           '{ "rowCount":0, "rows":[] }',
-      }],
+      }, { metric_group_index: 1, offset: 0, raw_body_text: '{"rowCount":0,"rows":[]}' }],
     });
 
     assert.equal(
@@ -196,7 +205,7 @@ const responseFor = ({
       'GA4_PAID_FUNNEL',
     );
 
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
 
     assert.equal(
       calls[0].url,
@@ -204,14 +213,14 @@ const responseFor = ({
     );
 
     assert.equal(
-      calls[1].body.dimensionFilter
+      calls[2].body.dimensionFilter
         .andGroup.expressions[0]
         .filter.stringFilter.value,
       'google',
     );
 
     assert.equal(
-      calls[1].body.dimensionFilter
+      calls[2].body.dimensionFilter
         .andGroup.expressions[1]
         .filter.stringFilter.value,
       'cpc',
@@ -628,6 +637,8 @@ const responseFor = ({
       [
         'GA4_CONTENT_PERFORMANCE',
         'GA4_PAID_FUNNEL',
+        'GA4_PAID_FUNNEL_V2',
+        'GA4_PAID_FUNNEL_V2_CAMPAIGN_ENGAGEMENT',
       ],
     );
 

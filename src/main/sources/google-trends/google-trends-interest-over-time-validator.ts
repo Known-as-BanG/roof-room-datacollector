@@ -432,7 +432,10 @@ const signalStatistics = (
       (row) =>
         row.values.map(
           (value) =>
-            value.relative_interest,
+            // A "<1" bound is observed signal above zero; count it as 0.5 only for these statistics.
+            value.relative_interest_bound === 'LESS_THAN_ONE'
+              ? 0.5
+              : value.relative_interest,
         ),
     );
   const nonMissing =
@@ -454,10 +457,11 @@ const signalStatistics = (
               (value) =>
                 value.query ===
                   series.query &&
-                value.relative_interest !==
+                (value.relative_interest_bound === 'LESS_THAN_ONE'
+                  || (value.relative_interest !==
                   null &&
                 value.relative_interest >
-                  0,
+                  0)),
             ),
         ),
     ).length;

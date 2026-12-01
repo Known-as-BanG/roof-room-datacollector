@@ -8,7 +8,7 @@ import type { JobRecord, RunRecord } from '../../shared/run-job';
 import type { ValidationSummaryRecord } from '../../shared/validation-summary';
 import type { ProductionDataPackageLoader } from '../export/production-data-package-loader';
 
-const DATASET_BY_SOURCE: Readonly<Record<string, string>> = {
+export const DATASET_BY_SOURCE: Readonly<Record<string, string>> = {
   'google-ads-search-terms': 'SEARCH_TERMS',
   'google-search-console-query-page': 'QUERY_PAGE',
   'google-keyword-planner': 'KEYWORD_HISTORICAL_METRICS',

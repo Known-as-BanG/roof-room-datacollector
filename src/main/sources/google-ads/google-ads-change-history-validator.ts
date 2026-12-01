@@ -10,6 +10,7 @@ import {
 import {
   normalizeGoogleAdsChangeHistoryRows,
 } from './google-ads-change-history-adapter';
+import { GOOGLE_ADS_CHANGE_HISTORY_LIMIT } from './google-ads-change-history-request';
 
 const SOURCE_ID =
   'google-ads-change-history';
@@ -100,6 +101,10 @@ export const validateGoogleAdsChangeHistoryEvidence = (
   const rows =
     evidence.rows;
 
+  if (rows.length >= GOOGLE_ADS_CHANGE_HISTORY_LIMIT) {
+    throw new Error('Change History coverage is uncertain: the 10000-row provider limit was reached; complete coverage cannot be established.');
+  }
+
   if (rows.length === 0) {
     return {
       status: 'NO_DATA',
@@ -150,6 +155,14 @@ implements CollectionValidator {
       return failure(
         'Google Ads Change History evidence ownership is invalid.',
       );
+    }
+
+    const httpStatus = context.acquisition_metadata?.http_status;
+    if (typeof httpStatus === 'number' && (httpStatus < 200 || httpStatus >= 300)) {
+      return {
+        ...failure(`Google Ads Change History returned HTTP ${httpStatus}; native error response retained as rejected evidence.`),
+        validation_status: 'ERROR_NOT_DATA',
+      };
     }
 
     try {

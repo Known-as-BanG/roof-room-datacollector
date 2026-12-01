@@ -145,8 +145,10 @@ const cases = [
         source_id: 'google-ads-change-history',
         dataset_type: 'CHANGE_HISTORY',
         customer_id: '1234567890',
-        requested_date_start: '2026-09-01',
-        requested_date_end: '2026-09-30',
+        requested_date_start: '2026-09-24',
+        requested_date_end: '2026-10-23',
+        time_zone:'Europe/Istanbul',
+        metadata_evidence:[{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],
         dataset_schema_version: 1,
       },
     },
@@ -168,6 +170,7 @@ const cases = [
           matchingRequests.push(request);
           return spec.response;
         },
+        () => new Date('2026-10-24T12:00:00Z'),
       ).collect(spec.context);
 
     assert.equal(
@@ -189,6 +192,7 @@ const cases = [
           mismatchRequests.push(request);
           return spec.response;
         },
+        () => new Date('2026-10-24T12:00:00Z'),
       ).collect(spec.context);
 
     assert.equal(

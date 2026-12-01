@@ -1,4 +1,9 @@
+import { constants } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { blogV2FileReference } from '../blog-writing-packs/blog-writing-pack-v2-publication-format';
+import type { DesktopBlogV2PublicationIdentity } from '../../shared/desktop-blog-writing-pack-v2';
 import {
+  access,
   lstat,
   readFile,
   readdir,
@@ -244,3 +249,62 @@ export const resolveBlogWritingPackWorkbook = async (
     'Blog Writing Pack',
   );
 };
+
+
+export class BlogV2PublicationAccessError extends Error {
+  constructor(readonly code: 'PUBLICATION_UNAVAILABLE' | 'PUBLICATION_INVALID' | 'PUBLICATION_MISMATCH') { super(code); }
+}
+
+export const resolveBlogWritingPackV2Payload = async (
+  packages_root: string,
+  identity: DesktopBlogV2PublicationIdentity,
+): Promise<string> => {
+  try {
+    requireSafePackageId(identity.package_id, 'Blog v2');
+    requireSafePackageId(identity.draft_id, 'Blog v2 draft');
+    const canonicalRoot = await realpath(path.resolve(packages_root));
+    const candidate = path.join(canonicalRoot, identity.package_id);
+    const candidateStat = await lstat(candidate);
+    if (!candidateStat.isDirectory() || candidateStat.isSymbolicLink()) throw new BlogV2PublicationAccessError('PUBLICATION_INVALID');
+    const directory = await realpath(candidate);
+    if (!isInside(canonicalRoot, directory)) throw new BlogV2PublicationAccessError('PUBLICATION_INVALID');
+    for (const filename of ['manifest.json', 'payload.json']) {
+      const file = path.join(directory, filename); const fileStat = await lstat(file);
+      if (!fileStat.isFile() || fileStat.isSymbolicLink()) throw new BlogV2PublicationAccessError('PUBLICATION_INVALID');
+      await access(file, constants.R_OK);
+    }
+    const store = new BlogWritingPackStore(canonicalRoot);
+    const publication = await store.readJsonV2(identity.package_id);
+    const draft = await store.readDraft(identity.draft_id);
+    const manifest = publication.manifest;
+    if (manifest.workspace_id !== identity.workspace_id || manifest.draft_id !== identity.draft_id || draft.workspace_id !== identity.workspace_id
+      || !isDeepStrictEqual(manifest.selected_evidence, draft.selected_evidence)
+      || (draft.requirements !== undefined && !isDeepStrictEqual(manifest.readiness.evaluation.requirements, draft.requirements))) {
+      throw new BlogV2PublicationAccessError('PUBLICATION_MISMATCH');
+    }
+    const output = await realpath(path.join(directory, 'payload.json'));
+    if (!isInside(directory, output)) throw new BlogV2PublicationAccessError('PUBLICATION_INVALID');
+    const receipt = manifest.files.find((file) => file.relative_path === 'payload.json');
+    if (receipt === undefined || !isDeepStrictEqual(blogV2FileReference('payload.json', await readFile(output)), receipt)) {
+      throw new BlogV2PublicationAccessError('PUBLICATION_INVALID');
+    }
+    return output;
+  } catch (error) {
+    if (error instanceof BlogV2PublicationAccessError) throw error;
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
+    throw new BlogV2PublicationAccessError(['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR'].includes(code as string) ? 'PUBLICATION_UNAVAILABLE' : 'PUBLICATION_INVALID');
+  }
+};
+
+export const createBlogWritingPackV2FileActions = (packages_root: string, native: {
+  openPath(filename: string): Promise<string>;
+  showItemInFolder(filename: string): void;
+}) => ({
+  open: async (identity: DesktopBlogV2PublicationIdentity): Promise<void> => {
+    const output = await resolveBlogWritingPackV2Payload(packages_root, identity);
+    if ((await native.openPath(output)).length > 0) throw new Error('Verified Blog v2 JSON could not be opened.');
+  },
+  reveal: async (identity: DesktopBlogV2PublicationIdentity): Promise<void> => {
+    native.showItemInFolder(await resolveBlogWritingPackV2Payload(packages_root, identity));
+  },
+});

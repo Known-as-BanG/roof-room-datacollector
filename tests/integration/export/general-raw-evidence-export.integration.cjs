@@ -25,7 +25,7 @@ test('GA4 Content and Paid Funnel complete Review, acquisition, validation, reop
   const originalRun = f.repository.getRun(f.run_id), originalJobs = f.repository.listJobs(f.run_id);
   assert.equal(originalRun.run_status, 'COMPLETED');
   assert.equal(originalJobs.length, 2);
-  assert.equal(f.ga4Responses.length, 2);
+  assert.equal(f.ga4Responses.length, 3);
   const result = await f.controller.exportRun(f.run_id, 'ALL');
   assert.equal(result.normalized_file_count, 2, 'Both existing GA4 datasets must be delivered as normalized evidence');
   assert.equal(result.raw_file_count, 2);
@@ -52,7 +52,12 @@ test('GA4 Content and Paid Funnel complete Review, acquisition, validation, reop
     assert.deepEqual(fs.readFileSync(path.join(result.export_directory, rawEntry.relative_path)), bytes);
     const content = entry.dataset_type === 'GA4_CONTENT_PERFORMANCE';
     const bundle = JSON.parse(bytes);
-    assert.deepEqual(JSON.parse(bundle.pages[0].raw_body_text), f.ga4Responses.find((r) => r.content === content).body);
+    assert.deepEqual(bundle.pages.map(p => JSON.parse(p.raw_body_text)), f.ga4Responses.filter(r => r.content === content).map(r => r.body));
+    if (content) {
+      assert.equal(bundle.bundle_schema_version, 3);
+      assert.deepEqual(bundle.pages.map(p => [p.metric_group_index, p.offset]), [[0,0],[1,0]]);
+      assert.deepEqual(bundle.request.metric_groups.map(g => g.length), [10,3]);
+    }
     const rows = JSON.parse(fs.readFileSync(path.join(result.export_directory, entry.filename)));
     assert.equal(rows.length, content ? 2 : 1, 'Every returned row must survive');
     assert.equal(rows[0].sessions, 0);
@@ -72,6 +77,34 @@ test('GA4 Content and Paid Funnel complete Review, acquisition, validation, reop
   await assert.rejects(f.controller.exportRun(f.run_id, 'ALL'), /exist|overwrite/i);
   assert.deepEqual(f.repository.getRun(f.run_id), originalRun);
   assert.deepEqual(f.repository.listJobs(f.run_id), originalJobs);
+});
+
+test('a failed later Content group preserves a rejected candidate in the same Attempt and excludes it from successful export', async (t) => {
+  const f = await fixture(t, { ga4: true, ga4_later_failure: true });
+  const content = f.jobs.find(j => j.job_key === 'GA4_CONTENT_PERFORMANCE');
+  assert.equal(content.execution_status, 'FAILED');
+  assert.equal(content.validation_status, 'INVALID_SCHEMA');
+  assert.equal(content.accepted_artifact_id, null);
+  const attempts = f.repository.listAttempts(content.job_id);
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].execution_status, 'FAILED');
+  assert.equal(attempts[0].error_code, 'VALIDATION_REJECTED');
+  const candidate = f.repository.getArtifact(attempts[0].candidate_artifact_id);
+  assert.equal(candidate.artifact_state, 'REJECTED');
+  const bytes = fs.readFileSync(f.storage.resolveRunRelativePath(f.run_id, candidate.relative_path));
+  const bundle = JSON.parse(bytes);
+  assert.equal(bundle.acquisition.status, 'INCOMPLETE');
+  assert.deepEqual(bundle.acquisition.failure, { group_index: 1, offset: 0, error_code: 'GA4_API_FAILED', http_status: 400 });
+  assert.deepEqual(JSON.parse(bundle.pages[0].raw_body_text), f.ga4Responses[0].body);
+  assert.equal(bundle.pages.length, 1);
+  assert.equal(f.ga4Responses.filter(r => r.content).length, 2, 'No hidden retry');
+  assert.ok(f.jobs.filter(j => j.accepted_artifact_id).every(j => j.job_key !== content.job_key));
+  await assert.rejects(f.loader.loadAcceptedJobDataset(f.run_id, content.job_id), /eligible|accepted/i);
+  await f.controller.cancelRun(f.run_id);
+  const result = await f.controller.exportRun(f.run_id, 'SUCCESSFUL_ONLY');
+  const raw = JSON.parse(fs.readFileSync(path.join(result.export_directory, 'RAW_EVIDENCE.json')));
+  assert.ok(raw.files.every(entry => entry.job_id !== content.job_id));
+  assert.deepEqual(fs.readFileSync(f.storage.resolveRunRelativePath(f.run_id, candidate.relative_path)), bytes);
 });
 
 test('verified GA4 NO_DATA exports empty datasets and original raw bundles without invented rows', async (t) => {

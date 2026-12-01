@@ -1,11 +1,13 @@
+import { isGoogleAnalytics4BatchedContentBundle } from '../../../shared/google-analytics-4';
 import type {
   CollectingDataSourceModule,
   SourceCollectionContext,
   SourceCollectionResult,
 } from '../../../shared/collection';
 import {
-  GA4_DATASET_TYPES,
   GA4_PAID_FUNNEL_SESSION_FILTER,
+  GA4_SOURCE_DATASET_TYPES,
+  isGoogleAnalytics4PaidFunnelDataset,
   GOOGLE_ANALYTICS_4_SOURCE_ID,
   type GoogleAnalytics4DatasetType,
   type GoogleAnalytics4RequestContext,
@@ -22,6 +24,7 @@ import {
 } from '../google-api/google-api-error';
 import {
   collectGoogleAnalytics4Raw,
+  GoogleAnalytics4PartialAcquisitionError,
 } from './google-analytics-4-request';
 
 const capabilities = (): SourceCapabilities => ({
@@ -47,7 +50,7 @@ const isDatasetType = (
   value: unknown,
 ): value is GoogleAnalytics4DatasetType => (
   typeof value === 'string'
-  && (GA4_DATASET_TYPES as readonly string[]).includes(value)
+  && (GA4_SOURCE_DATASET_TYPES as readonly string[]).includes(value)
 );
 
 const requireDate = (
@@ -107,7 +110,7 @@ const requireJobContext = (
     context.source_context.dataset_type;
 
   const allowedKeys = new Set(
-    datasetType === 'GA4_PAID_FUNNEL'
+    isGoogleAnalytics4PaidFunnelDataset(datasetType)
       ? [
           'dataset_type',
           'property_id',
@@ -172,7 +175,7 @@ const requireJobContext = (
     );
   }
 
-  if (datasetType === 'GA4_PAID_FUNNEL') {
+  if (isGoogleAnalytics4PaidFunnelDataset(datasetType)) {
     const sessionFilter =
       context.source_context.session_filter;
 
@@ -216,7 +219,7 @@ implements CollectingDataSourceModule {
   readonly id = GOOGLE_ANALYTICS_4_SOURCE_ID;
   readonly name = 'Google Analytics 4';
   readonly sourceMode = 'OFFICIAL_API';
-  readonly datasetTypes = GA4_DATASET_TYPES;
+  readonly datasetTypes = GA4_SOURCE_DATASET_TYPES;
 
   constructor(
     private readonly propertyId: string | null,
@@ -308,11 +311,25 @@ implements CollectingDataSourceModule {
             .toLowerCase()
             .replace(/_/gu, '-')}.json`,
         media_type: 'application/json',
+        ...(isGoogleAnalytics4BatchedContentBundle(rawBundle) ? { acquisition_metadata: { ga4_content: {
+          metric_groups: rawBundle.request.metric_groups, acquisition: rawBundle.acquisition.status,
+        } } } : {}),
         bytes: new TextEncoder().encode(
           JSON.stringify(rawBundle),
         ),
       };
     } catch (error) {
+      if (error instanceof GoogleAnalytics4PartialAcquisitionError) {
+        const bundle = error.bundle;
+        return {
+          result_type: 'ARTIFACT_PRODUCED',
+          preferred_filename: 'google-analytics-4-ga4_content_performance.json',
+          media_type: 'application/json',
+          bytes: new TextEncoder().encode(JSON.stringify(bundle)),
+          acquisition_metadata: { ga4_content: { metric_groups: bundle.request.metric_groups,
+            acquisition: bundle.acquisition.status, failure: { ...bundle.acquisition.failure! } } },
+        };
+      }
       return mapGoogleApiCollectionError(
         error,
         'GA4_API_FAILED',

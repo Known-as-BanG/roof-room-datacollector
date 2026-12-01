@@ -9,10 +9,22 @@ export const GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES = [
   'RSA_ASSET_PERFORMANCE',
 ] as const;
 
+export type GoogleAdsActionWindowId = 'W7' | 'W30' | 'WP30' | 'EXPLICIT';
+
+export const GOOGLE_ADS_ACTION_CONVERSIONS_DATASET_TYPES = [
+  'ACTION_CONVERSIONS_CAMPAIGN', 'ACTION_CONVERSIONS_AD_GROUP', 'ACTION_CONVERSIONS_KEYWORD',
+] as const;
+export const ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES = [
+  ...GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES, ...GOOGLE_ADS_ACTION_CONVERSIONS_DATASET_TYPES,
+] as const;
 export type GoogleAdsSearchReportingDatasetType =
-  (typeof GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES)[number];
+  (typeof ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES)[number];
+export type GoogleAdsActionConversionsDatasetType = (typeof GOOGLE_ADS_ACTION_CONVERSIONS_DATASET_TYPES)[number];
 
 export const GOOGLE_ADS_SEARCH_REPORTING_RESOURCE_MODE_BY_DATASET = {
+  ACTION_CONVERSIONS_CAMPAIGN: 'campaign',
+  ACTION_CONVERSIONS_AD_GROUP: 'ad_group',
+  ACTION_CONVERSIONS_KEYWORD: 'keyword_view',
   CAMPAIGN_PERFORMANCE: 'campaign',
   AD_GROUP_PERFORMANCE: 'ad_group',
   KEYWORD_PERFORMANCE: 'keyword_view',
@@ -33,15 +45,28 @@ export const GOOGLE_ADS_SEARCH_REPORTING_MONETARY_FIELDS = [
   'effective_target_cpa_micros',
 ] as const;
 
-export interface GoogleAdsSearchReportingJobContext {
+interface GoogleAdsSearchReportingContextBase {
   source_id: typeof GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID;
-  dataset_type: GoogleAdsSearchReportingDatasetType;
   resource_mode: GoogleAdsSearchReportingResourceMode;
   campaign_type: 'SEARCH';
   customer_id: string;
   requested_date_start: string;
   requested_date_end: string;
-  dataset_schema_version: 1 | 2 | 3;
+}
+export type GoogleAdsSearchReportingJobContext = GoogleAdsSearchReportingContextBase & (
+  | { dataset_type: (typeof GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES)[number]; dataset_schema_version: 1 | 2 | 3; period_time_zone?: string }
+  | { dataset_type: GoogleAdsActionConversionsDatasetType; dataset_schema_version: 4; action_resources: string[];
+      date_basis: 'INTERACTION_DATE' | 'CONVERSION_DATE'; window_id: GoogleAdsActionWindowId; time_zone: string }
+);
+export interface GoogleAdsActionConversionRow extends Partial<GoogleAdsConversionDateMetrics> {
+  customer_id: string; currency_code: string; time_zone: string;
+  campaign_id: string; campaign_advertising_channel_type: string;
+  ad_group_id?: string; criterion_id?: string;
+  performance_date: string; conversion_action: string;
+  conversion_action_name: string | null; conversion_action_category: string | null;
+  date_basis: 'INTERACTION_DATE' | 'CONVERSION_DATE'; window_id: GoogleAdsActionWindowId;
+  conversions?: number | null; conversions_value?: number | null;
+  all_conversions?: number | null; all_conversions_value?: number | null;
 }
 
 export interface GoogleAdsCommonPerformanceMetrics {
@@ -138,7 +163,7 @@ export interface GoogleAdsKeywordPerformanceRow
   keyword_match_type: string;
   criterion_status: string;
   criterion_primary_status: string;
-  system_serving_status: string;
+  system_serving_status: string | null;
   negative: boolean;
   cpc_bid_micros: number | null;
   effective_cpc_bid_micros: number | null;
@@ -153,6 +178,7 @@ export interface GoogleAdsKeywordPerformanceRow
 export interface GoogleAdsSearchTermPerformanceRow
   extends GoogleAdsCommonPerformanceMetrics,
     GoogleAdsTopImpressionMetrics {
+  currency_code?: string | null;
   search_term: string;
   campaign_id: string;
   campaign_name: string;
@@ -218,6 +244,7 @@ export interface GoogleAdsRsaAssetPerformanceRow extends GoogleAdsCommonPerforma
 }
 
 export type GoogleAdsSearchReportingNormalizedRow =
+  | GoogleAdsActionConversionRow
   | GoogleAdsCampaignPerformanceRow
   | GoogleAdsAdGroupPerformanceRow
   | GoogleAdsKeywordPerformanceRow

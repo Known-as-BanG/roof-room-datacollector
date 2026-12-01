@@ -16,6 +16,7 @@ import {
   requestGoogleAdsChangeHistoryRaw,
   createGoogleAdsChangeHistoryJobContext,
   buildGoogleAdsChangeHistoryQuery,
+  assertGoogleAdsChangeHistoryPeriod,
 } from './google-ads-change-history-request';
 import { mapGoogleApiCollectionError } from '../google-api/google-api-error';
 
@@ -39,6 +40,7 @@ export class GoogleAdsChangeHistorySource implements CollectingDataSourceModule 
   constructor(
     private readonly customerId: string | null,
     private readonly requester: ApiRequester,
+    private readonly now: () => Date = () => new Date(),
   ) {}
 
   getCapabilities(): SourceCapabilities {
@@ -85,12 +87,13 @@ export class GoogleAdsChangeHistorySource implements CollectingDataSourceModule 
           'Google Ads Change History reviewed customer does not match the active Workspace connection.',
         );
       }
-    } catch {
+      assertGoogleAdsChangeHistoryPeriod(jobContext, this.now());
+    } catch (error) {
       return {
         result_type: 'FAILED',
         error_code: 'SOURCE_CONFIGURATION_INVALID',
         message:
-          'Google Ads Change History requires valid immutable reviewed context.',
+          error instanceof Error ? error.message : 'Google Ads Change History requires valid immutable reviewed context; Review again.',
       };
     }
 
@@ -116,6 +119,7 @@ export class GoogleAdsChangeHistorySource implements CollectingDataSourceModule 
         preferred_filename: 'google-ads-change-history.json',
         media_type: 'application/json',
         bytes: raw.raw_bytes,
+        acquisition_metadata: raw.acquisition_metadata,
       };
     } catch (error) {
       return mapGoogleApiCollectionError(

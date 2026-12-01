@@ -77,9 +77,10 @@ const fixture = () => {
       artifact_id, validation_status: 'VALID' });
     return { run_id, job_id, artifact_id };
   };
-  const persist = async (selections, created_at = '2026-10-15T12:00:00.000Z') => {
+  const persist = async (selections, created_at = '2026-10-15T12:00:00.000Z', requirements) => {
     const draft = await assembleBlogWritingPackV2Draft({ package_id: 'draft', application_version: '1.0.0',
       created_at, selection: { recipe_version: 2, workspace_id: 'workspace_one', selections },
+      ...(requirements === undefined ? {} : { requirements }),
     }, { repository, loader });
     await store.saveDraft(draft);
     return draft;

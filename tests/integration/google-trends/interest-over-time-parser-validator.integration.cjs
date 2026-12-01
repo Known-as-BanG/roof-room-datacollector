@@ -1036,6 +1036,12 @@ const main = () => {
     0,
   );
 
+  // GT-VAL-007b: the provider "<1" cell is a bound above zero, not a number and not missing.
+  const belowOneParsed = parseGoogleTrendsInterestOverTimeCsv(Buffer.from(String(missingValue).replace('2024-08-18,30,,0,0,0', '2024-08-18,30,<1,0,0,0'), 'utf8'));
+  assert.equal(belowOneParsed.rows[0].values[1].relative_interest, null);
+  assert.equal(belowOneParsed.rows[0].values[1].relative_interest_bound, 'LESS_THAN_ONE');
+  assert.equal(missingParsed.rows[0].values[1].relative_interest_bound, undefined);
+  assert.throws(() => parseGoogleTrendsInterestOverTimeCsv(Buffer.from(String(missingValue).replace('2024-08-18,30,,0,0,0', '2024-08-18,30,<2,0,0,0'), 'utf8')), /not an integer/);
   console.log(
     'PASS GT-VAL-007: empty relative-interest cells remain null and are never coerced to zero',
   );

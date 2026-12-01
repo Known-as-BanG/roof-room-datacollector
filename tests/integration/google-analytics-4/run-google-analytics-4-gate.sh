@@ -12,10 +12,10 @@ export NODE_PATH="$PROJECT_DIR/node_modules"
 SELECTED="${1:-all}"
 
 case "$SELECTED" in
-  all|connection-service|connection|contract|desktop|parser|request|source-runtime|validation)
+  all|batching|connection-service|connection|contract|desktop|paid-funnel-v2|parser|request|source-runtime|validation)
     ;;
   *)
-    echo "Usage: $0 [all|connection-service|connection|contract|desktop|parser|request|source-runtime|validation]" >&2
+    echo "Usage: $0 [all|batching|connection-service|connection|contract|desktop|paid-funnel-v2|parser|request|source-runtime|validation]" >&2
     exit 2
     ;;
 esac
@@ -180,5 +180,26 @@ fi
 run_case \
   validation \
   tests/integration/google-analytics-4/google-analytics-4-validation.integration.cjs \
+  yes \
+  "${sources[@]}"
+
+run_case \
+  batching \
+  tests/integration/google-analytics-4/google-analytics-4-batching.integration.cjs \
+  yes \
+  src/main/sources/google-analytics-4/google-analytics-4-source.ts \
+  src/main/sources/google-analytics-4/google-analytics-4-validator.ts \
+  src/main/sources/google-analytics-4/google-analytics-4-field-inspector.ts
+
+sources=(
+  src/shared/google-analytics-4.ts
+  src/main/sources/google-analytics-4/google-analytics-4-job-plans.ts
+  src/main/sources/google-analytics-4/google-analytics-4-request.ts
+  src/main/sources/google-analytics-4/google-analytics-4-parser.ts
+  src/main/sources/google-analytics-4/google-analytics-4-validator.ts
+)
+run_case \
+  paid-funnel-v2 \
+  tests/integration/google-analytics-4/google-analytics-4-paid-funnel-v2.integration.cjs \
   yes \
   "${sources[@]}"

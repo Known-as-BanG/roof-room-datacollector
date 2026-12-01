@@ -1,4 +1,30 @@
+import { GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK } from './shared/google-api';
+import { BlogWritingPackV2View } from './BlogWritingPackV2View';
+import { IkasProductsSnapshotPanel } from './IkasProductsSnapshotPanel';
+import { PresetDatasetPicker } from './PresetDatasetPicker';
+import { BulkTermsInput } from './BulkTermsInput';
+import { COLLECTION_STARTERS } from './collection-starters';
+import {
+  applyCollectionDateRange,
+  applyCollectionKeywords,
+  lastCompleteDays,
+  toKeywordPlannerGroups,
+  toSerpApiQueries,
+} from './shared/collection-inputs';
+import { ikasImportAgeDays, ikasSnapshotLabel, type IkasSnapshotStatus, type IkasProductsSnapshot } from './shared/ikas-products-snapshot';
 import type { QueryGroup } from './shared/query-config';
+import {
+  GOOGLE_ADS_CONFIGURATION_DATASET_TYPES,
+  type GoogleAdsConfigurationDatasetType,
+} from './shared/google-ads-configuration';
+import { getJobBlockerReason, summarizeRunMonitoring } from './shared/run-monitoring';
+import {
+  createPresetTaskConfiguration,
+  getPresetExecutionBlockers,
+  getPresetTaskBlocker,
+  isValidPresetDateRange,
+  type PresetTaskContext,
+} from './shared/preset-task-configuration';
 import {
   useEffect,
   useMemo,
@@ -8,6 +34,9 @@ import {
 
 import {
   DESKTOP_TASK_CATALOG,
+  findDesktopTask,
+  GOOGLE_ADS_SIX_REPORTS_WINDOWS,
+  isGoogleAdsSixReportsTask,
   type CollectionDesktopTaskDefinition,
   type DesktopTaskDefinition,
   type DesktopTaskGroup,
@@ -41,15 +70,24 @@ import type {
 } from './shared/desktop-task-package';
 
 const NAV_ITEMS = [
-  'HOME',
-  'TASKS',
-  'RUNS',
   'PRESETS',
+  'RUNS',
   'WORKSPACE',
+  'TASKS',
 ] as const;
 
+// Collections is the landing workflow; the internal view keys stay stable for existing routing.
+const NAV_LABELS: Record<(typeof NAV_ITEMS)[number], string> = {
+  PRESETS: 'COLLECTIONS',
+  RUNS: 'HISTORY',
+  WORKSPACE: 'SOURCES',
+  TASKS: 'ADVANCED',
+};
+
+// Blog v2 is an Advanced screen: reachable from ADVANCED, not a top-level destination.
 type View =
-  (typeof NAV_ITEMS)[number];
+  | (typeof NAV_ITEMS)[number]
+  | 'BLOG V2';
 
 type UiReadiness =
   | DesktopReadinessStatus
@@ -377,10 +415,23 @@ const getPresetReviewedScopes = (
     const taskId = typeof source.task_id === 'string' ? source.task_id : null;
     const taskName = taskId === null
       ? null
-      : DESKTOP_TASK_CATALOG.find((task) => task.task_id === taskId)?.task_name ?? taskId;
+      : findDesktopTask(taskId)?.task_name ?? taskId;
     const details: string[] = [];
 
-    if (sourceId === 'google-ads-search-terms') details.push('Dataset: SEARCH_TERMS');
+    if (sourceId === 'google-ads-search-terms') {
+      details.push('Dataset: SEARCH_TERMS');
+      if (typeof source.time_zone === 'string') details.push(`Account timezone: ${source.time_zone}`);
+      if (Array.isArray(source.tasks) && Array.isArray(source.jobs)) {
+        for (const job of source.jobs) {
+          if (typeof job === 'object' && job !== null && !Array.isArray(job)
+            && typeof job.window_task_id === 'string' && typeof job.requested_date_start === 'string'
+            && typeof job.requested_date_end === 'string') {
+            const windowName = findDesktopTask(job.window_task_id)?.task_name ?? job.window_task_id;
+            details.push(`${windowName}: ${job.requested_date_start} → ${job.requested_date_end}`);
+          }
+        }
+      }
+    }
 
     for (const [field, label] of displayFields) {
       const value = source[field];
@@ -503,36 +554,6 @@ const getPresetReviewedScopes = (
   });
 };
 
-const getPresetReviewedInputNames = (
-  review: DesktopReview,
-): string[] => {
-  const reviewed = review.reviewed_draft;
-  if (reviewed === null) return [];
-
-  const sources = reviewed.resolved_configuration.sources;
-  if (
-    typeof sources !== 'object'
-    || sources === null
-    || Array.isArray(sources)
-  ) {
-    return [];
-  }
-
-  const ikasSource = sources['ikas-products'];
-  if (
-    typeof ikasSource !== 'object'
-    || ikasSource === null
-    || Array.isArray(ikasSource)
-    || typeof ikasSource.file_path !== 'string'
-    || ikasSource.file_path.length === 0
-  ) {
-    return [];
-  }
-
-  const pathParts = ikasSource.file_path.split(/[\\/]/u);
-  const fileName = pathParts[pathParts.length - 1];
-  return fileName.length > 0 ? [fileName] : [];
-};
 
 const getReviewedGoogleTrendsSummary = (
   review: DesktopReview,
@@ -643,10 +664,9 @@ const parseKeywordPlannerGroups = (
     const groupName = draft.group_name.trim();
     const keywordText = draft.keywords.trim();
 
-    const keywords =
-      keywordText
-        .split(',')
-        .map((keyword) => keyword.trim());
+    const keywords = (keywordText.includes('\n') || keywordText.includes('\r')
+      ? keywordText.split(/\r?\n/u)
+      : keywordText.split(',')).map((keyword) => keyword.trim());
 
     if (
       !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/iu.test(groupId)
@@ -684,7 +704,13 @@ const getReviewedKeywordPlannerScope = (
 ): {
   customerId: string;
   datasetType: string;
-  groups: (KeywordPlannerInputGroup & { country_code: string; language_code: string; keyword_plan_network: string })[];
+  groups: (KeywordPlannerInputGroup & {
+    country_code: string;
+    language_code: string;
+    keyword_plan_network: string;
+    requested_date_start: string;
+    requested_date_end: string;
+  })[];
 } | null => {
   const reviewed =
     review.reviewed_draft;
@@ -750,6 +776,8 @@ const getReviewedKeywordPlannerScope = (
         || typeof value.keyword_plan_network !== 'string'
         || typeof value.group_id !== 'string'
         || typeof value.group_name !== 'string'
+        || typeof value.requested_date_start !== 'string'
+        || typeof value.requested_date_end !== 'string'
         || !Array.isArray(value.keywords)
         || value.keywords.some(
           (keyword) => typeof keyword !== 'string',
@@ -770,6 +798,8 @@ const getReviewedKeywordPlannerScope = (
         country_code: value.country_code,
         language_code: value.language_code,
         keyword_plan_network: value.keyword_plan_network,
+        requested_date_start: value.requested_date_start,
+        requested_date_end: value.requested_date_end,
       };
     },
     ),
@@ -955,24 +985,34 @@ const getRunTaskIds = (
   });
 };
 
+const getUniqueTaskForSource = (
+  sourceId: string,
+) => {
+  const matchingTasks = DESKTOP_TASK_CATALOG.filter((task) => (
+    task.task_kind === 'COLLECTION'
+    && task.source_id === sourceId
+  ));
+
+  return matchingTasks.length === 1
+    ? matchingTasks[0]
+    : undefined;
+};
+
 const getRunDisplayName = (
   run: RunRecord,
 ): string => {
-  const taskNames = getRunTaskIds(run).map((taskId) => (
-    DESKTOP_TASK_CATALOG.find((task) => task.task_id === taskId)?.task_name
+  const taskNames = [...new Set(getRunTaskIds(run).map((taskId) => (
+    findDesktopTask(taskId)?.task_name
     ?? taskId
-  ));
+  )))];
 
   if (taskNames.length > 0) {
     return taskNames.join(' · ');
   }
 
-  return run.selected_sources.map((sourceId) => (
-    DESKTOP_TASK_CATALOG.find((task) => (
-      task.task_kind === 'COLLECTION' && task.source_id === sourceId
-    ))?.task_name
-    ?? sourceId
-  )).join(' · ');
+  return [...new Set(run.selected_sources.map((sourceId) => (
+    getUniqueTaskForSource(sourceId)?.task_name ?? sourceId
+  )))].join(' · ');
 };
 
 const runIncludesTask = (
@@ -981,8 +1021,9 @@ const runIncludesTask = (
 ): boolean => {
   const taskIds = getRunTaskIds(run);
   return taskIds.length > 0
-    ? taskIds.includes(task.task_id)
-    : run.selected_sources.includes(task.source_id);
+    ? taskIds.some(taskId => findDesktopTask(taskId)?.task_id === task.task_id)
+    : run.selected_sources.includes(task.source_id)
+      && getUniqueTaskForSource(task.source_id)?.task_id === task.task_id;
 };
 
 const getJobDisplayName = (
@@ -990,15 +1031,11 @@ const getJobDisplayName = (
 ): string => {
   const taskId = job.source_context.task_id;
   if (typeof taskId === 'string') {
-    return DESKTOP_TASK_CATALOG.find((task) => task.task_id === taskId)?.task_name
+    return findDesktopTask(taskId)?.task_name
       ?? taskId;
   }
 
-  return DESKTOP_TASK_CATALOG.find((task) => (
-    task.task_kind === 'COLLECTION' && task.source_id === job.source_id
-  ))
-    ?.task_name
-    ?? job.source_id;
+  return getUniqueTaskForSource(job.source_id)?.task_name ?? job.source_id;
 };
 
 const getReusableSources = (
@@ -1012,13 +1049,92 @@ const getReusableSources = (
     : {};
 };
 
+const getKeywordPlannerPresetGroups = (
+  preset: SavedCollectionPresetRecord,
+): KeywordPlannerGroupDraft[] | null => {
+  const source = getReusableSources(preset.reusable_configuration)['google-keyword-planner'];
+  if (typeof source !== 'object' || source === null || Array.isArray(source)
+    || source.included !== true || source.task_id !== 'keyword-planner-historical-metrics'
+    || !Array.isArray(source.groups) || source.groups.length === 0) return null;
+
+  const groups = source.groups.flatMap((group, index) => {
+    if (typeof group !== 'object' || group === null || Array.isArray(group)) return [];
+    const value = group as JsonObject;
+    if (typeof value.group_id !== 'string' || typeof value.group_name !== 'string'
+      || !Array.isArray(value.keywords) || value.keywords.some((keyword) => typeof keyword !== 'string')) return [];
+    const keywords = value.keywords as string[];
+    return [{
+      row_id: index + 1,
+      group_id: value.group_id,
+      group_name: value.group_name,
+      keywords: keywords.some((keyword) => keyword.includes(',')) ? keywords.join('\n') : keywords.join(', '),
+    }];
+  });
+  return groups.length === source.groups.length && parseKeywordPlannerGroups(groups) !== null
+    ? groups
+    : null;
+};
+
+const isIkasReuseOnlyReview = (review: DesktopReview): boolean => review.job_count === 0
+  && review.included_sources.length === 1 && review.included_sources[0] === 'ikas-products'
+  && review.source_cards.some(card => card.source_id === 'ikas-products' && card.readiness_status === 'READY' && card.active_import !== undefined);
+
+const ReviewedAcceptedImports = ({ review }: { review: DesktopReview }) => {
+  const imports = review.source_cards.filter(card => card.included
+    && card.readiness_status === 'READY' && card.active_import !== undefined);
+  if (imports.length === 0) return null;
+  return <div data-testid="review-reused-imports">
+    <p>{review.job_count} executable Jobs · {imports.length} reused accepted import{imports.length === 1 ? '' : 's'}</p>
+    {imports.map(card => {
+      const snapshot = card.active_import!;
+      return <p key={card.source_id}>
+        {snapshot.filename} · Original Run: <code>{snapshot.run_id}</code>
+        {' · Artifact: '}<code>{snapshot.artifact_id}</code>
+      </p>;
+    })}
+    <p>No new Job or Attempt is created for reused imports. General Run exports exclude reused imports.
+      {' '}Blog v1 includes only evidence from its selected Run. In BLOG V2, explicitly select the original import evidence;
+      {' '}publication still requires all field requirements and evidence checks.</p>
+  </div>;
+};
+
+// The collection that started a Run, as recorded at reservation; null for Runs started without a saved collection.
+const collectionIdOfRun = (run: { configuration_snapshot: unknown }): string | null => {
+  const origin = (run.configuration_snapshot as JsonObject | null | undefined)?.collection_origin;
+  return typeof origin === 'object' && origin !== null && !Array.isArray(origin) && typeof (origin as JsonObject).preset_id === 'string'
+    ? (origin as JsonObject).preset_id as string
+    : null;
+};
+
+// A dataset is selected in a preset when its saved configuration is included and names this catalog task.
+const isPresetTaskChecked = (sources: Record<string, unknown>, task: CollectionDesktopTaskDefinition): boolean => {
+  const configuration = sources[task.source_id];
+  if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration)) return false;
+  const configuredTaskId = (configuration as JsonObject).task_id;
+  return (configuration as JsonObject).included === true && typeof configuredTaskId === 'string'
+    && findDesktopTask(configuredTaskId)?.task_id === task.task_id;
+};
+
 export function DesktopMultiSourceView() {
+  const [ikasState, setIkasState] = useState<{ workspace_id: string; active: IkasSnapshotStatus } | null>(null);
+  const [blogV2Dirty, setBlogV2Dirty] = useState(false);
+  const [presetFocusedTaskId, setPresetFocusedTaskId] = useState<string | null>(null);
+  const [presetCreating, setPresetCreating] = useState(false);
+  const [presetSearch, setPresetSearch] = useState('');
+  const [sourcesDrawerOpen, setSourcesDrawerOpen] = useState(false);
+  const [presetTab, setPresetTab] = useState<'CONFIGURE' | 'RESULTS'>('CONFIGURE');
+  // Collection-level inputs: typed once, applied explicitly to every dataset that accepts them.
+  const [collectionStart, setCollectionStart] = useState('');
+  const [collectionEnd, setCollectionEnd] = useState('');
+  const [collectionTerms, setCollectionTerms] = useState<string[]>([]);
+  const [collectionInputsNote, setCollectionInputsNote] = useState<{ preset_id: string; text: string } | null>(null);
+  const [presetCatalogOpen, setPresetCatalogOpen] = useState(false);
   const [
     view,
     setView,
   ] =
     useState<View>(
-      'HOME',
+      'PRESETS',
     );
 
   const [
@@ -1113,6 +1229,16 @@ export function DesktopMultiSourceView() {
       null,
     );
 
+  const [selectedOrdersFile, setSelectedOrdersFile] = useState<{ file_path: string; file_name: string; file_size_bytes: number } | null>(null);
+  const [selectedOrdersImport, setSelectedOrdersImport] = useState('');
+  const [acceptedOrdersImports, setAcceptedOrdersImports] = useState<Array<{ artifact_id: string; imported_at: string }>>([]);
+
+  useEffect(() => {
+    setSelectedOrdersFile(null);
+    setSelectedOrdersImport('');
+    setAcceptedOrdersImports([]);
+  }, [workspaceId]);
+
   const [
     selectedIkasFile,
     setSelectedIkasFile,
@@ -1171,6 +1297,19 @@ export function DesktopMultiSourceView() {
   const [adsDateMode, setAdsDateMode] = useState<'ROLLING' | 'EXPLICIT'>('ROLLING');
   const [adsStart, setAdsStart] = useState('');
   const [adsEnd, setAdsEnd] = useState('');
+  const [configurationDatasets, setConfigurationDatasets] = useState<GoogleAdsConfigurationDatasetType[]>([]);
+
+  const [actionCustomerId, setActionCustomerId] = useState('');
+  const [actionArtifactId, setActionArtifactId] = useState('');
+  const [actionResourcesInput, setActionResourcesInput] = useState('');
+  const [actionGrains, setActionGrains] = useState<string[]>([]);
+  const [actionWindows, setActionWindows] = useState<string[]>([]);
+  const [actionDateBases, setActionDateBases] = useState<string[]>([]);
+  const [actionDateMode, setActionDateMode] = useState<'ROLLING' | 'EXPLICIT'>('ROLLING');
+  const [actionPeriodStart, setActionPeriodStart] = useState('');
+  const [actionPeriodEnd, setActionPeriodEnd] = useState('');
+  const [searchTermsPeriodStart, setSearchTermsPeriodStart] = useState('');
+  const [searchTermsPeriodEnd, setSearchTermsPeriodEnd] = useState('');
 
   const [conversionDateStart, setConversionDateStart] = useState('');
   const [conversionDateEnd, setConversionDateEnd] = useState('');
@@ -1186,6 +1325,12 @@ export function DesktopMultiSourceView() {
       keywords: '',
     },
   ]);
+  const [keywordPlannerPresetId, setKeywordPlannerPresetId] = useState('');
+  const [keywordPlannerGroupsDirty, setKeywordPlannerGroupsDirty] = useState(false);
+  const [keywordPlannerImported, setKeywordPlannerImported] = useState<{
+    file_name: string;
+    keyword_count: number;
+  } | null>(null);
 
   const [
     bitkimarkSitemapUrlsInput,
@@ -1243,15 +1388,19 @@ export function DesktopMultiSourceView() {
     activeRunState,
     setActiveRunState,
   ] =
-    useState<
-      Awaited<
-        ReturnType<
-          typeof window.roofroom.startDesktopDraft
-        >
-      > | null
-    >(
-      null,
-    );
+    useState<DesktopRunState | null>(null);
+
+  // Live progress comes only from persisted Run state: refresh while the Run is not terminal.
+  useEffect(() => {
+    if (activeRunState === null || ['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'FAILED', 'CANCELLED'].includes(activeRunState.run.run_status)) return;
+    const runId = activeRunState.run.run_id;
+    const timer = window.setTimeout(() => {
+      window.roofroom.getDesktopRunState(runId)
+        .then((next) => setActiveRunState((current) => (current?.run.run_id === runId ? next : current)))
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [activeRunState]);
 
   const [
     runHistory,
@@ -1267,19 +1416,24 @@ export function DesktopMultiSourceView() {
       [],
     );
 
-  const [
-    homeUnfinishedRunStates,
-    setHomeUnfinishedRunStates,
-  ] = useState<{
-    workspace_id: string;
-    loading: boolean;
-    error: string | null;
-    detailError: string | null;
-    runs: DesktopRunState[];
-  } | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    setAcceptedOrdersImports([]);
+    const ordersRuns = runHistory.filter((run) => run.workspace_id === workspaceId && run.selected_sources.includes('current-orders-csv'));
+    void Promise.all(ordersRuns.map((run) => window.roofroom.getDesktopRunState(run.run_id)))
+      .then((states) => {
+        if (!mounted) return;
+        setAcceptedOrdersImports(states.flatMap((state) => state.jobs
+          .filter((job) => job.source_id === 'current-orders-csv' && job.execution_status === 'COMPLETED' && job.validation_status === 'VALID' && job.accepted_artifact_id !== null)
+          .map((job) => ({ artifact_id: job.accepted_artifact_id as string, imported_at: state.run.created_at }))));
+      })
+      .catch((error) => { if (mounted) setMessage(error instanceof Error ? error.message : 'Orders import history could not be loaded.'); });
+    return () => { mounted = false; };
+  }, [runHistory, workspaceId]);
+
 
   const [
-    runHistoryLoadState,
+    ,
     setRunHistoryLoadState,
   ] = useState<{
     workspace_id: string;
@@ -1350,16 +1504,6 @@ export function DesktopMultiSourceView() {
   } | null>(null);
 
   const [
-    homePresetReview,
-    setHomePresetReview,
-  ] = useState<{
-    workspace_id: string;
-    preset_id: string;
-    draft: DesktopRunDraft;
-    review: DesktopReview;
-  } | null>(null);
-
-  const [
     busy,
     setBusy,
   ] =
@@ -1376,7 +1520,6 @@ export function DesktopMultiSourceView() {
 
   const runHistoryRequestId = useRef(0);
   const runDetailRequestId = useRef(0);
-  const homeRunStatesRequestId = useRef(0);
   const homePresetReviewRequestId = useRef(0);
   const workspaceIdRef = useRef(workspaceId);
   workspaceIdRef.current = workspaceId;
@@ -1429,7 +1572,7 @@ export function DesktopMultiSourceView() {
     if (
       view !== 'RUNS'
       && view !== 'TASKS'
-      && view !== 'HOME'
+      && view !== 'PRESETS'
       || workspaceId.length === 0
     ) {
       return;
@@ -1447,88 +1590,9 @@ export function DesktopMultiSourceView() {
   }, [
     view,
     workspaceId,
+    activeRunState?.run.run_status,
   ]);
 
-  useEffect(() => {
-    if (view !== 'HOME' || workspaceId.length === 0) {
-      homeRunStatesRequestId.current += 1;
-      setHomeUnfinishedRunStates(null);
-      return;
-    }
-
-    let mounted = true;
-    const requestId = ++homeRunStatesRequestId.current;
-    const canApplyResponse = () => (
-      mounted
-      && requestId === homeRunStatesRequestId.current
-      && workspaceIdRef.current === workspaceId
-    );
-    const unfinishedStatuses = new Set([
-      'PENDING',
-      'RUNNING',
-      'MANUAL_ACTION_REQUIRED',
-      'RETRY_REQUIRED',
-    ]);
-
-    const historyLoadState = runHistoryLoadState?.workspace_id === workspaceId
-      ? runHistoryLoadState
-      : null;
-    setHomeUnfinishedRunStates({
-      workspace_id: workspaceId,
-      loading: historyLoadState === null || historyLoadState.status !== 'FAILED',
-      error: historyLoadState?.status === 'FAILED'
-        ? historyLoadState.error ?? 'Run History could not be loaded.'
-        : null,
-      detailError: null,
-      runs: [],
-    });
-
-    if (
-      historyLoadState === null
-      || historyLoadState.status === 'LOADING'
-      || historyLoadState.status === 'FAILED'
-    ) {
-      return () => {
-        mounted = false;
-      };
-    }
-
-    const candidateRuns = runHistory.filter((run) => (
-      run.workspace_id === workspaceId
-      && unfinishedStatuses.has(run.run_status)
-    ));
-
-    void Promise.allSettled(
-      candidateRuns.map((run) => window.roofroom.getDesktopRunState(run.run_id)),
-    ).then((results) => {
-      if (!canApplyResponse()) return;
-      const states = results.flatMap((result) => (
-        result.status === 'fulfilled' ? [result.value] : []
-      ));
-      const failedCount = results.filter((result) => result.status === 'rejected').length;
-      setHomeUnfinishedRunStates({
-        workspace_id: workspaceId,
-        loading: false,
-        error: null,
-        detailError: failedCount === 0
-          ? null
-          : `Could not load persisted state for ${failedCount} unfinished Run${failedCount === 1 ? '' : 's'}.`,
-        runs: states.filter((state) => (
-          state.run.workspace_id === workspaceId
-          && unfinishedStatuses.has(state.run.run_status)
-        )),
-      });
-    });
-
-    return () => {
-      mounted = false;
-    };
-  }, [
-    runHistory,
-    runHistoryLoadState,
-    view,
-    workspaceId,
-  ]);
 
   useEffect(() => {
     if (
@@ -1723,6 +1787,9 @@ export function DesktopMultiSourceView() {
 
     setWorkspaceConnectionDrafts({});
     setAdsCustomerId('');
+    setConfigurationDatasets([]);
+    setActionCustomerId(''); setActionArtifactId(''); setActionResourcesInput('');
+    setActionGrains([]); setActionWindows([]); setActionDateBases([]);
     setAdsDateMode('ROLLING');
     setAdsStart('');
     setAdsEnd('');
@@ -1768,6 +1835,14 @@ export function DesktopMultiSourceView() {
   ]);
 
   useEffect(() => {
+    setKeywordPlannerGroupDrafts([{ row_id: 1, group_id: '', group_name: '', keywords: '' }]);
+    setKeywordPlannerPresetId('');
+    setKeywordPlannerGroupsDirty(false);
+    setKeywordPlannerImported(null);
+    setQuickRunReview(null);
+  }, [workspaceId]);
+
+  useEffect(() => {
     let mounted = true;
     window.roofroom.getGoogleProviderConfigurationStatus()
       .then((status) => {
@@ -1786,7 +1861,6 @@ export function DesktopMultiSourceView() {
 
   useEffect(() => {
     homePresetReviewRequestId.current += 1;
-    setHomePresetReview(null);
 
     const selectedPreset = presets.find((preset) => (
       preset.preset_id === presetId
@@ -1798,6 +1872,7 @@ export function DesktopMultiSourceView() {
       setPresetEditorConfiguration({ sources: {} });
       setPresetEditorDirty(false);
       setPresetSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
       setPresetReview(null);
       return;
     }
@@ -1808,6 +1883,7 @@ export function DesktopMultiSourceView() {
     );
     setPresetEditorDirty(false);
     setPresetSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
     setPresetReview(null);
   }, [
     presetId,
@@ -1910,6 +1986,23 @@ export function DesktopMultiSourceView() {
     workspaceId,
   ]);
 
+  useEffect(() => {
+    if (selectedTask?.task_kind !== 'COLLECTION'
+      || selectedTask.source_id !== 'google-keyword-planner'
+      || keywordPlannerGroupsDirty
+      || keywordPlannerGroupDrafts.some((row) => (
+        row.group_id.length > 0 || row.group_name.length > 0 || row.keywords.length > 0
+      ))) return;
+    const saved = presets
+      .filter((preset) => preset.workspace_id === workspaceId && getKeywordPlannerPresetGroups(preset) !== null)
+      .sort((left, right) => right.updated_at.localeCompare(left.updated_at))[0];
+    if (!saved) return;
+    const groups = getKeywordPlannerPresetGroups(saved);
+    if (!groups) return;
+    setKeywordPlannerPresetId(saved.preset_id);
+    setKeywordPlannerGroupDrafts(groups);
+  }, [keywordPlannerGroupDrafts, keywordPlannerGroupsDirty, presets, selectedTask?.task_id, workspaceId]);
+
   const readinessBySource =
     useMemo(
       () =>
@@ -1921,13 +2014,16 @@ export function DesktopMultiSourceView() {
           ).map(
             (card) => [
               card.source_id,
-              card
-                .readiness_status,
+              card.source_id === 'ikas-products' && ikasState?.workspace_id === workspaceId
+                ? ikasState.active.status === 'READY' ? 'READY' : ikasState.active.status === 'INVALID' ? 'CONFIGURATION_REQUIRED' : 'FILE_REQUIRED'
+                : card.readiness_status,
             ],
           ),
         ),
       [
         draft,
+        ikasState,
+        workspaceId,
       ],
     );
 
@@ -2058,6 +2154,32 @@ export function DesktopMultiSourceView() {
       </div>
     );
 
+  const selectOrdersCsvFile = async () => {
+    setMessage(null);
+    try {
+      const result = await window.roofroom.selectDesktopInputFile({ input_kind: 'CURRENT_ORDERS_CSV' });
+      if (result.canceled || result.file_path === null || result.file_name === null || result.file_size_bytes === null) return;
+      setSelectedOrdersFile({ file_path: result.file_path, file_name: result.file_name, file_size_bytes: result.file_size_bytes });
+      setSelectedOrdersImport('');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Orders CSV could not be selected.');
+    }
+  };
+
+  const renderOrdersImportSelect = (value: string, onSelect: (artifactId: string) => void) => (
+    <label>
+      <span>Accepted orders import</span>
+      <select aria-label="Accepted orders import" value={value} onChange={(event) => onSelect(event.target.value)}>
+        <option value="">Select an accepted import</option>
+        {acceptedOrdersImports.map((item) => (
+          <option key={item.artifact_id} value={item.artifact_id}>
+            {formatTimestamp(item.imported_at)} · {item.artifact_id}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
   const selectIkasProductsFile =
     async () => {
       setMessage(
@@ -2110,7 +2232,6 @@ export function DesktopMultiSourceView() {
   const selectPresetIkasProductsFile =
     async () => {
       const requestId = ++homePresetReviewRequestId.current;
-      setHomePresetReview(null);
       setMessage(null);
 
       try {
@@ -2139,6 +2260,7 @@ export function DesktopMultiSourceView() {
           file_size_bytes: result.file_size_bytes,
           file_type: result.file_type,
         });
+        if (view === 'PRESETS') setPresetEditorDirty(true);
         setPresetReview(null);
       } catch (error) {
         if (requestId === homePresetReviewRequestId.current) {
@@ -2195,11 +2317,124 @@ export function DesktopMultiSourceView() {
       }
     };
 
+  const selectKeywordListCsvFile = async () => {
+    setMessage(null);
+    try {
+      const result = await window.roofroom.selectDesktopInputFile({
+        input_kind: 'KEYWORD_LIST_CSV',
+      });
+      if (result.canceled) return;
+      if (result.file_path === null || result.file_name === null || result.keywords === undefined) {
+        throw new Error('Keyword list CSV could not be read.');
+      }
+
+      const baseName = result.file_name.replace(/\.csv$/iu, '').trim();
+      const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '') || 'keyword-list';
+      const existingRows = keywordPlannerGroupDrafts.filter((row) => (
+        row.group_id.trim().length > 0 || row.group_name.trim().length > 0 || row.keywords.trim().length > 0
+      ));
+      const usedIds = new Set(existingRows.map((row) => row.group_id.trim().toLowerCase()));
+      let groupId = slug;
+      let suffix = 2;
+      while (usedIds.has(groupId.toLowerCase())) {
+        groupId = `${slug}-${suffix}`;
+        suffix += 1;
+      }
+
+      const nextRowId = Math.max(0, ...existingRows.map((row) => row.row_id)) + 1;
+      setKeywordPlannerGroupDrafts([
+        ...existingRows,
+        {
+          row_id: nextRowId,
+          group_id: groupId,
+          group_name: baseName || 'Uploaded keywords',
+          keywords: result.keywords.join('\n'),
+        },
+      ]);
+      setKeywordPlannerGroupsDirty(true);
+      setQuickRunReview(null);
+      setKeywordPlannerImported({
+        file_name: result.file_name,
+        keyword_count: result.keywords.length,
+      });
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Keyword list CSV could not be read.');
+    }
+  };
+
+  const saveKeywordPlannerGroups = async () => {
+    if (!workspaceId) return;
+    const groups = parseKeywordPlannerGroups(keywordPlannerGroupDrafts);
+    if (!groups) {
+      setMessage('Enter valid named Keyword Planner groups before Save Changes.');
+      return;
+    }
+
+    setBusy(true);
+    setMessage(null);
+    try {
+      const currentPresets = await window.roofroom.getDesktopPresets(workspaceId);
+      setPresets(currentPresets);
+      const selectedPreset = keywordPlannerPresetId
+        ? currentPresets.find((preset) => preset.workspace_id === workspaceId
+          && preset.preset_id === keywordPlannerPresetId)
+        : currentPresets
+          .filter((preset) => preset.workspace_id === workspaceId
+            && getKeywordPlannerPresetGroups(preset) !== null)
+          .sort((left, right) => right.updated_at.localeCompare(left.updated_at))[0];
+      if (keywordPlannerPresetId && !selectedPreset) {
+        throw new Error('The saved Keyword Planner configuration is no longer available.');
+      }
+
+      const configuration = selectedPreset
+        ? structuredClone(selectedPreset.reusable_configuration)
+        : { sources: {} } as ReusableCollectionConfiguration;
+      const sources = getReusableSources(configuration);
+      const existing = sources['google-keyword-planner'];
+      const existingSource = typeof existing === 'object' && existing !== null && !Array.isArray(existing)
+        ? existing as JsonObject
+        : {};
+      configuration.sources = {
+        ...sources,
+        'google-keyword-planner': {
+          ...existingSource,
+          included: true,
+          task_id: 'keyword-planner-historical-metrics',
+          groups,
+        },
+      };
+
+      const saved = selectedPreset
+        ? await window.roofroom.updateDesktopPreset({
+          workspace_id: workspaceId,
+          preset_id: selectedPreset.preset_id,
+          preset_name: selectedPreset.preset_name,
+          reusable_configuration: configuration,
+        })
+        : await window.roofroom.createDesktopPreset({
+          workspace_id: workspaceId,
+          preset_name: 'Keyword Planner Historical Metrics',
+          reusable_configuration: configuration,
+        });
+      setPresets(await window.roofroom.getDesktopPresets(workspaceId));
+      setKeywordPlannerPresetId(saved.preset_id);
+      setKeywordPlannerGroupsDirty(false);
+      setMessage(`Keyword groups saved: ${saved.preset_name}`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Keyword groups could not be saved.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const updateKeywordPlannerGroupDraft = (
     rowId: number,
     field: 'group_id' | 'group_name' | 'keywords',
     value: string,
   ) => {
+    setKeywordPlannerGroupsDirty(true);
+    setKeywordPlannerImported(null);
+    setQuickRunReview(null);
     setKeywordPlannerGroupDrafts((current) => current.map((row) => (
       row.row_id === rowId
         ? { ...row, [field]: value }
@@ -2208,6 +2443,9 @@ export function DesktopMultiSourceView() {
   };
 
   const addKeywordPlannerGroupDraft = () => {
+    setKeywordPlannerGroupsDirty(true);
+    setKeywordPlannerImported(null);
+    setQuickRunReview(null);
     setKeywordPlannerGroupDrafts((current) => [
       ...current,
       {
@@ -2222,40 +2460,18 @@ export function DesktopMultiSourceView() {
   const removeKeywordPlannerGroupDraft = (
     rowId: number,
   ) => {
+    setKeywordPlannerGroupsDirty(true);
+    setKeywordPlannerImported(null);
+    setQuickRunReview(null);
     setKeywordPlannerGroupDrafts((current) => current.filter(
       (row) => row.row_id !== rowId,
     ));
   };
 
-  const updateSerpApiQueryDraft = (
-    rowId: number,
-    field: 'job_key' | 'query',
-    value: string,
-  ) => {
-    setSerpApiQueryDrafts((current) => current.map((row) => (
-      row.row_id === rowId
-        ? { ...row, [field]: value }
-        : row
-    )));
-  };
-
-  const addSerpApiQueryDraft = () => {
-    setSerpApiQueryDrafts((current) => [
-      ...current,
-      {
-        row_id: Math.max(0, ...current.map((row) => row.row_id)) + 1,
-        job_key: '',
-        query: '',
-      },
-    ]);
-  };
-
-  const removeSerpApiQueryDraft = (
-    rowId: number,
-  ) => {
-    setSerpApiQueryDrafts((current) => current.filter(
-      (row) => row.row_id !== rowId,
-    ));
+  const setSerpApiQueryTerms = (terms: string[]) => {
+    setQuickRunReview(null);
+    setSerpApiQueryDrafts((current) => toSerpApiQueries(terms, current.map(({ job_key, query }) => ({ job_key, query })))
+      .map((query, index) => ({ row_id: index + 1, job_key: String(query.job_key), query: String(query.query) })));
   };
 
   const setBitkimarkSitemapSelected = (
@@ -2294,7 +2510,9 @@ export function DesktopMultiSourceView() {
     }
 
     if (remediation.kind === 'SELECT_FILE') {
-      if (selectedTask.source_id === 'ikas-products') {
+      if (selectedTask.source_id === 'current-orders-csv') {
+        await selectOrdersCsvFile();
+      } else if (selectedTask.source_id === 'ikas-products') {
         await selectIkasProductsFile();
       } else if (selectedTask.source_id === 'google-keyword-planner-csv') {
         await selectKeywordPlannerCsvFile();
@@ -2314,18 +2532,46 @@ export function DesktopMultiSourceView() {
   const buildCurrentTaskSourceConfiguration = (
     task: CollectionDesktopTaskDefinition,
   ): JsonObject | null => {
+    if (task.task_id === 'google-ads-action-conversions') {
+      const resources = actionResourcesInput.split(/\r?\n/u).map(value => value.trim()).filter(Boolean);
+      if (!actionArtifactId.trim() || !/^\d{10}$/u.test(actionCustomerId)
+        || workspaceConnections.find(c => c.source_id === task.source_id)?.customer_id !== actionCustomerId
+        || !resources.length || new Set(resources).size !== resources.length
+        || resources.some(r => !new RegExp(`^customers/${actionCustomerId}/conversionActions/[0-9]+$`, 'u').test(r))
+        || !actionGrains.length || !actionDateBases.length) return null;
+      const explicitAction = actionDateMode === 'EXPLICIT';
+      if (explicitAction ? !isValidAbsoluteDateRange(actionPeriodStart, actionPeriodEnd) : !actionWindows.length) return null;
+      return { included: true, task_id: task.task_id, customer_id: actionCustomerId, action_artifact_id: actionArtifactId.trim(),
+        action_resources: resources, grains: actionGrains, date_bases: actionDateBases,
+        ...(explicitAction ? { date_mode: 'EXPLICIT', requested_date_start: actionPeriodStart, requested_date_end: actionPeriodEnd }
+          : { windows: actionWindows }) };
+    }
+    if (task.task_id === 'google-ads-search-terms-period') {
+      if (!isValidAbsoluteDateRange(searchTermsPeriodStart, searchTermsPeriodEnd)
+        || !workspaceConnections.some(c => c.source_id === 'google-ads-search-reporting' && c.customer_id)) return null;
+      return { included: true, task_id: task.task_id, requested_date_start: searchTermsPeriodStart, requested_date_end: searchTermsPeriodEnd };
+    }
+    if (isGoogleAdsSixReportsTask(task.task_id)) return { included: true, task_id: task.task_id };
+    if (task.source_id === 'google-ads-configuration') {
+      if (!/^\d+$/u.test(adsCustomerId)
+        || workspaceConnections.find((connection) => connection.source_id === task.source_id)?.customer_id !== adsCustomerId
+        || configurationDatasets.length === 0) return null;
+      return { included: true, task_id: task.task_id, customer_id: adsCustomerId,
+        datasets: GOOGLE_ADS_CONFIGURATION_DATASET_TYPES.filter((dataset) => configurationDatasets.includes(dataset)) };
+    }
     if (task.source_id === 'google-ads-search-terms') {
       if (!/^\d+$/u.test(adsCustomerId)
         || workspaceConnections.find((connection) => connection.source_id === task.source_id)?.customer_id !== adsCustomerId) return null;
       if (adsDateMode === 'EXPLICIT') {
         if (!isValidAbsoluteDateRange(adsStart, adsEnd)) return null;
-        return { included: true, task_id: task.task_id, customer_id: adsCustomerId,
+        return { included: true, task_id: 'google-ads-search-terms', customer_id: adsCustomerId,
           date_mode: 'EXPLICIT', requested_date_start: adsStart, requested_date_end: adsEnd };
       }
       return { included: true, task_id: task.task_id, date_policy: task.date_policy ?? null, customer_id: adsCustomerId };
     }
     if (task.source_id === 'google-search-console-query-page') {
       if (!gscSiteUrl || workspaceConnections.find((connection) => connection.source_id === task.source_id)?.site_url !== gscSiteUrl) return null;
+      if ([GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK].includes(task.task_id)) return { included: true, task_id: task.task_id, site_url: gscSiteUrl };
       return { included: true, task_id: task.task_id, date_policy: task.date_policy ?? null, site_url: gscSiteUrl };
     }
     if (task.task_id === 'gsc-query-current-previous-28-days') {
@@ -2361,11 +2607,15 @@ export function DesktopMultiSourceView() {
         return null;
       }
 
+      // The v2 task opts into its two separate native datasets (funnel grain and campaign grain); the accepted GA4 task keeps its default selection.
       return {
         included: true,
         task_id: task.task_id,
         start_date: ga4StartDate,
         end_date: ga4EndDate,
+        ...(task.task_id === 'google-analytics-4-paid-funnel-v2'
+          ? { datasets: ['GA4_PAID_FUNNEL_V2', 'GA4_PAID_FUNNEL_V2_CAMPAIGN_ENGAGEMENT'] }
+          : {}),
       };
     }
 
@@ -2379,11 +2629,18 @@ export function DesktopMultiSourceView() {
       };
     }
 
-    if (task.source_id === 'ikas-products' && selectedIkasFile !== null) {
+    if (task.source_id === 'current-orders-csv') {
+      if (selectedOrdersFile !== null) return { included: true, task_id: task.task_id, file_path: selectedOrdersFile.file_path };
+      return selectedOrdersImport && acceptedOrdersImports.some((item) => item.artifact_id === selectedOrdersImport)
+        ? { included: true, task_id: task.task_id, accepted_import_artifact_id: selectedOrdersImport }
+        : null;
+    }
+
+    if (task.source_id === 'ikas-products') {
       return {
         included: true,
         task_id: task.task_id,
-        file_path: selectedIkasFile.file_path,
+        file_path: selectedIkasFile?.file_path ?? null,
       };
     }
 
@@ -2432,9 +2689,27 @@ export function DesktopMultiSourceView() {
         return;
       }
 
+      if (selectedTask.source_id === 'current-orders-csv' && buildCurrentTaskSourceConfiguration(selectedTask) === null) {
+        setMessage('Select an already-anonymized orders CSV or an accepted import before Review.');
+        return;
+      }
+      if (selectedTask.task_id === 'google-ads-search-terms-period'
+        && buildCurrentTaskSourceConfiguration(selectedTask) === null) {
+        setMessage('Enter an explicit inclusive period and connect the Google Ads account before Review.'); return;
+      }
+      if (selectedTask.task_id === 'google-ads-action-conversions'
+        && buildCurrentTaskSourceConfiguration(selectedTask) === null) {
+        setMessage('Select a connected advertiser, accepted Conversion Actions artifact, exact action resources, grains, windows and date bases before Review.'); return;
+      }
+      if (selectedTask.source_id === 'google-ads-configuration'
+        && buildCurrentTaskSourceConfiguration(selectedTask) === null) {
+        setMessage('Select a connected account and at least one configuration dataset before Review.');
+        return;
+      }
       if (
         selectedTask.source_id === 'ikas-products'
         && selectedIkasFile === null
+        && !ikasSnapshotReady
       ) {
         setMessage(
           'Select a current Products XLSX before Review.',
@@ -2600,9 +2875,12 @@ export function DesktopMultiSourceView() {
               quickRunReview.review.reviewed_draft,
             );
 
-        setActiveRunState(
-          startedState,
-        );
+        if ('review_required' in startedState) {
+          setQuickRunReview({ ...quickRunReview, review: startedState.review_required });
+          setMessage('GSC finality was refreshed. Confirm the updated Review before Start.');
+          return;
+        }
+        setActiveRunState(startedState);
 
         setQuickRunReview(
           null,
@@ -2613,6 +2891,7 @@ export function DesktopMultiSourceView() {
         );
 
         setSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
         setSelectedKeywordPlannerCsvFile(null);
         setKeywordPlannerGroupDrafts([{
           row_id: 1,
@@ -3131,10 +3410,7 @@ export function DesktopMultiSourceView() {
               candidate.task_id === taskId
             ));
             if (task === undefined || task.task_kind !== 'COLLECTION') return [];
-            const configuration = buildCurrentTaskSourceConfiguration(task);
-            return configuration === null
-              ? []
-              : [[task.source_id, configuration]];
+            return [[task.source_id, createPresetTaskConfiguration(task, presetTaskContext, undefined)]];
           }),
         );
 
@@ -3162,6 +3438,10 @@ export function DesktopMultiSourceView() {
           next,
         );
 
+        setPresetCreating(
+          false,
+        );
+        setPresetTab('CONFIGURE');
         setPresetId(
           created
             .preset_id,
@@ -3188,6 +3468,22 @@ export function DesktopMultiSourceView() {
         );
       }
     };
+
+  const createBlogSixPlusOnePreset = async () => {
+    if (!workspaceId || busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const saved = await window.roofroom.createBlogSixPlusOnePreset(workspaceId);
+      setPresets(await window.roofroom.getDesktopPresets(workspaceId));
+      setPresetId(saved.preset_id);
+      setMessage(`Preset ready: ${saved.preset_name} (${saved.preset_id})`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Blog 6+1 preset could not be saved.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const normalizedPresetConfiguration = () => {
     const sources = getReusableSources(presetEditorConfiguration);
@@ -3256,11 +3552,17 @@ export function DesktopMultiSourceView() {
         preset_id: presetId,
         preset_name: presetEditorName.trim(),
         reusable_configuration: normalizedPresetConfiguration(),
+        ...(presetSelectedIkasFile ? { ikas_products_file: presetSelectedIkasFile.file_path }
+          : typeof presetIkasConfiguration === 'object' && presetIkasConfiguration !== null && !Array.isArray(presetIkasConfiguration)
+            && presetIkasConfiguration.saved_snapshot === null ? { ikas_products_file: null } : {}),
       });
       const next = await window.roofroom.getDesktopPresets(workspaceId);
       setPresets(next);
       setPresetId(updated.preset_id);
       setPresetEditorConfiguration(updated.reusable_configuration);
+      setPresetSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
+      setPresetReview(null);
       setPresetEditorDirty(false);
       setMessage(`Preset updated: ${updated.preset_name}`);
     } catch (error) {
@@ -3283,6 +3585,8 @@ export function DesktopMultiSourceView() {
       });
       const next = await window.roofroom.getDesktopPresets(workspaceId);
       setPresets(next);
+      setPresetCreating(false);
+      setPresetTab('CONFIGURE');
       setPresetId(created.preset_id);
       setMessage(`Preset duplicated: ${created.preset_name}`);
     } catch (error) {
@@ -3339,59 +3643,8 @@ export function DesktopMultiSourceView() {
     };
   };
 
-  const reviewHomePreset = async () => {
-    const selectedPreset = presets.find((preset) => (
-      preset.preset_id === presetId
-      && preset.workspace_id === workspaceId
-    ));
-    if (!workspaceId || !presetId || selectedPreset === undefined || busy) return;
-
-    const targetWorkspaceId = workspaceId;
-    const targetPresetId = presetId;
-    const requestId = ++homePresetReviewRequestId.current;
-    setHomePresetReview(null);
-    setBusy(true);
-    setMessage(null);
-    try {
-      const result = await createPresetReview(
-        targetWorkspaceId,
-        targetPresetId,
-        presetSelectedIkasFile,
-        () => (
-          requestId === homePresetReviewRequestId.current
-          && workspaceId === targetWorkspaceId
-          && presetId === targetPresetId
-        ),
-      );
-      if (
-        result === null
-        || requestId !== homePresetReviewRequestId.current
-        || workspaceId !== targetWorkspaceId
-        || presetId !== targetPresetId
-      ) {
-        return;
-      }
-
-      setHomePresetReview({
-        workspace_id: targetWorkspaceId,
-        preset_id: targetPresetId,
-        ...result,
-      });
-    } catch (error) {
-      if (
-        requestId === homePresetReviewRequestId.current
-        && workspaceId === targetWorkspaceId
-        && presetId === targetPresetId
-      ) {
-        setMessage(error instanceof Error ? error.message : 'Preset review could not be created.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const reviewPreset = async () => {
-    if (!workspaceId || !presetId || presetEditorDirty || busy) return;
+    if (!workspaceId || !presetId || presetEditorDirty || busy || presetTaskBlockers.length > 0) return;
 
     setBusy(true);
     setMessage(null);
@@ -3411,61 +3664,6 @@ export function DesktopMultiSourceView() {
     }
   };
 
-  const startHomeReviewedPreset = async () => {
-    if (
-      homePresetReview === null
-      || homePresetReview.workspace_id !== workspaceId
-      || homePresetReview.preset_id !== presetId
-      || homePresetReview.draft.workspace_id !== workspaceId
-      || homePresetReview.draft.origin.kind !== 'SAVED_PRESET'
-      || homePresetReview.draft.origin.preset_id !== presetId
-      || homePresetReview.review.origin.kind !== 'SAVED_PRESET'
-      || homePresetReview.review.origin.preset_id !== presetId
-      || homePresetReview.review.workspace.workspace_id !== workspaceId
-      || !homePresetReview.review.can_start
-      || homePresetReview.review.job_count <= 0
-      || homePresetReview.review.reviewed_draft === null
-      || homePresetReview.review.reviewed_draft.workspace_id !== workspaceId
-      || busy
-      || !presets.some((preset) => (
-        preset.preset_id === homePresetReview.preset_id
-        && preset.workspace_id === homePresetReview.workspace_id
-      ))
-    ) {
-      return;
-    }
-
-    const requestId = homePresetReviewRequestId.current;
-    setBusy(true);
-    setMessage(null);
-    try {
-      const state = await window.roofroom.startDesktopDraft(
-        homePresetReview.review.reviewed_draft,
-      );
-      if (
-        requestId !== homePresetReviewRequestId.current
-        || homePresetReview.workspace_id !== workspaceId
-        || homePresetReview.preset_id !== presetId
-      ) {
-        return;
-      }
-      setActiveRunState(state);
-      setHomePresetReview(null);
-      setPresetSelectedIkasFile(null);
-      setView('RUNS');
-    } catch (error) {
-      if (
-        requestId === homePresetReviewRequestId.current
-        && homePresetReview.workspace_id === workspaceId
-        && homePresetReview.preset_id === presetId
-      ) {
-        setMessage(error instanceof Error ? error.message : 'Preset run could not be started.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const startReviewedPreset = async () => {
     if (
       presetReview === null
@@ -3480,10 +3678,16 @@ export function DesktopMultiSourceView() {
       const state = await window.roofroom.startDesktopDraft(
         presetReview.review.reviewed_draft,
       );
+      if ('review_required' in state) {
+        setPresetReview({ ...presetReview, review: state.review_required });
+        setMessage('GSC finality was refreshed. Confirm the updated Review before Start.');
+        return;
+      }
       setActiveRunState(state);
       setPresetReview(null);
       setPresetSelectedIkasFile(null);
-      setView('RUNS');
+    setSelectedOrdersFile(null);
+      setPresetTab('RESULTS');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Preset run could not be started.');
     } finally {
@@ -3567,6 +3771,33 @@ export function DesktopMultiSourceView() {
     setPresetReview(null);
   };
 
+  // Presets own their inputs: defaults come from Workspace connections and the shared query config, never Tasks-form state.
+  const presetTaskContext: PresetTaskContext = {
+    connections: workspaceConnections,
+    query_group_ids: trendsQueryGroups.map((group) => group.query_group_id),
+  };
+
+  const replacePresetSource = (sourceId: string, configuration: JsonObject) => {
+    setPresetEditorConfiguration((current) => ({
+      ...current,
+      sources: { ...getReusableSources(current), [sourceId]: configuration },
+    }));
+    setPresetEditorDirty(true);
+    setPresetReview(null);
+  };
+
+  const patchPresetSource = (sourceId: string, patch: JsonObject) => {
+    setPresetEditorConfiguration((current) => ({
+      ...current,
+      sources: {
+        ...getReusableSources(current),
+        [sourceId]: { ...(getReusableSources(current)[sourceId] as JsonObject), ...patch },
+      },
+    }));
+    setPresetEditorDirty(true);
+    setPresetReview(null);
+  };
+
   const setPresetTaskIncluded = (
     task: CollectionDesktopTaskDefinition,
     included: boolean,
@@ -3578,18 +3809,20 @@ export function DesktopMultiSourceView() {
       const configuration =
         task.source_id === 'ikas-products'
           ? {
+              ...(currentSources[task.source_id] as JsonObject ?? {}),
               included: true,
               task_id: task.task_id,
             }
-          : buildCurrentTaskSourceConfiguration(task);
+          : createPresetTaskConfiguration(task, presetTaskContext, currentSources[task.source_id]);
 
-      if (configuration === null) return;
       nextSources[task.source_id] = configuration;
     } else {
-      delete nextSources[task.source_id];
+      if (task.source_id === 'ikas-products') nextSources[task.source_id] = { ...currentSources[task.source_id] as JsonObject, included: false };
+      else delete nextSources[task.source_id];
 
       if (task.source_id === 'ikas-products') {
         setPresetSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
       }
     }
 
@@ -3908,6 +4141,276 @@ export function DesktopMultiSourceView() {
   const presetEditorSources = getReusableSources(
     presetEditorConfiguration,
   );
+  const presetTaskBlockers = getPresetExecutionBlockers(DESKTOP_TASK_CATALOG.flatMap((task) => {
+    if (task.task_kind !== 'COLLECTION') return [];
+    const configuration = presetEditorSources[task.source_id];
+    if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration)) return [];
+    if (configuration.included !== true || configuration.task_id !== task.task_id) return [];
+    return [{ task: { task_id: task.task_id, source_id: task.source_id, date_policy: task.date_policy ?? null }, config: configuration as JsonObject }];
+  }), presetTaskContext).map((blocker) => `${findDesktopTask(blocker.task_id)?.task_name ?? blocker.task_id}: ${blocker.reason}`);
+
+  // History grouped by the collection that started each Run; Runs without a link are kept apart, never guessed.
+  const historyGroups = (() => {
+    const names = new Map(presets.map((preset) => [preset.preset_id, preset.preset_name]));
+    const groups = new Map<string, { key: string; label: string; runs: typeof runHistory }>();
+    for (const run of runHistory) {
+      const id = collectionIdOfRun(run);
+      const key = id ?? '';
+      const label = id === null ? 'Not linked to a collection' : (names.get(id) ?? 'Deleted collection');
+      const group = groups.get(key) ?? { key, label, runs: [] };
+      group.runs.push(run);
+      groups.set(key, group);
+    }
+    return [...groups.values()];
+  })();
+
+  const presetCollectionTasks = DESKTOP_TASK_CATALOG
+    .filter((task): task is CollectionDesktopTaskDefinition => task.task_kind === 'COLLECTION');
+  const presetIncludedTasks = presetCollectionTasks.filter((task) => isPresetTaskChecked(presetEditorSources, task));
+  // The active dataset owns the inline configuration; falls back to the first selected dataset.
+  const presetActiveTask = presetIncludedTasks.find((task) => task.task_id === presetFocusedTaskId)
+    ?? presetIncludedTasks[0] ?? null;
+  const presetActiveBlocker = presetActiveTask === null ? null
+    : getPresetTaskBlocker(presetActiveTask, presetEditorSources[presetActiveTask.source_id] as JsonObject, presetTaskContext);
+  const presetActiveConfig: JsonObject = presetActiveTask === null
+    ? {}
+    : (presetEditorSources[presetActiveTask.source_id] as JsonObject);
+  const presetConfigOf = (task: CollectionDesktopTaskDefinition) => presetEditorSources[task.source_id] as JsonObject;
+  const presetDateTasks = presetIncludedTasks.filter((task) => applyCollectionDateRange(
+    task, presetConfigOf(task), presetTaskContext, collectionStart, collectionEnd) !== null);
+  const presetKeywordTasks = presetIncludedTasks.filter((task) => (
+    applyCollectionKeywords(task, presetConfigOf(task), []).status !== 'NOT_APPLICABLE'));
+  const datasetCount = (count: number) => `${String(count)} ${count === 1 ? 'dataset' : 'datasets'}`;
+  const applyPresetCollectionDates = () => {
+    const skipped = presetIncludedTasks.filter((task) => !presetDateTasks.includes(task)).map((task) => task.task_name);
+    for (const task of presetDateTasks) {
+      const next = applyCollectionDateRange(task, presetConfigOf(task), presetTaskContext, collectionStart, collectionEnd);
+      if (next !== null) replacePresetSource(task.source_id, next);
+    }
+    setCollectionInputsNote({ preset_id: presetId, text: `Dates ${collectionStart} – ${collectionEnd} applied to ${datasetCount(presetDateTasks.length)}.`
+      + (skipped.length > 0 ? ` Unchanged (own window or no dates): ${skipped.join(', ')}.` : '') });
+  };
+  const applyPresetCollectionKeywords = () => {
+    const applied: string[] = [];
+    const skipped: string[] = [];
+    for (const task of presetKeywordTasks) {
+      const result = applyCollectionKeywords(task, presetConfigOf(task), collectionTerms);
+      if (result.status === 'APPLIED') {
+        replacePresetSource(task.source_id, result.config);
+        applied.push(task.task_name);
+      } else skipped.push(task.task_name);
+    }
+    setCollectionInputsNote({ preset_id: presetId, text: `${String(collectionTerms.length)} keywords applied to ${applied.join(', ')}.`
+      + (skipped.length > 0 ? ` Not changed (several keyword groups, edit them in the dataset): ${skipped.join(', ')}.` : '') });
+  };
+  // Per-dataset status in the picker: the named blocker first, otherwise the readiness of the saved dataset.
+  // Truthful readiness for a saved collection: the editor's blocker rules applied to its persisted sources.
+  // Advanced holds one-off Tasks and Blog v2; both are reached from one destination.
+  const advancedTabs = (
+    <div className="rr-tabs rr-advanced-tabs" role="tablist" aria-label="Advanced">
+      <button type="button" role="tab" aria-selected={view === 'TASKS'} className={view === 'TASKS' ? 'is-active' : ''} onClick={() => navigateTo('TASKS')}>One-off tasks</button>
+      <button type="button" role="tab" aria-selected={view === 'BLOG V2'} className={view === 'BLOG V2' ? 'is-active' : ''} onClick={() => navigateTo('BLOG V2')}>Blog v2</button>
+    </div>
+  );
+  const presetSavedReadiness = (preset: (typeof presets)[number]) => {
+    const sources = getReusableSources(preset.reusable_configuration);
+    const included = DESKTOP_TASK_CATALOG.flatMap((task) => {
+      if (task.task_kind !== 'COLLECTION') return [];
+      const configuration = sources[task.source_id];
+      if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration)) return [];
+      if (configuration.included !== true || configuration.task_id !== task.task_id) return [];
+      return [{ task: { task_id: task.task_id, source_id: task.source_id, date_policy: task.date_policy ?? null }, config: configuration as JsonObject }];
+    });
+    return { included: included.length, blockers: getPresetExecutionBlockers(included, presetTaskContext).length };
+  };
+  // The most recent Run this collection started, from persisted Run records only.
+  const lastRunFor = (presetKey: string) => runHistory
+    .filter((run) => collectionIdOfRun(run) === presetKey)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
+
+  const presetTaskStatus = (task: CollectionDesktopTaskDefinition) => {
+    if (!isPresetTaskChecked(presetEditorSources, task)) return null;
+    const config = presetEditorSources[task.source_id] as JsonObject;
+    const blocker = getPresetTaskBlocker(task, config, presetTaskContext);
+    if (blocker !== null) {
+      return <small data-testid={`preset-task-blocker-${task.task_id}`}>Dataset blocked: {blocker}</small>;
+    }
+    // No blocker means every input this dataset needs is present under the same rules the blocker uses.
+    return <small>Dataset ready</small>;
+  };
+
+  const renderPresetTaskFields = (task: CollectionDesktopTaskDefinition, config: JsonObject) => {
+    const source = task.source_id;
+    const connection = presetTaskContext.connections.find((entry) => entry.source_id === source);
+    const dateFields = (startKey: string, endKey: string) => (
+      <div className="rr-preset-task-dates">
+        <label>
+          <span>Start date</span>
+          <input type="date" aria-label={`${task.task_name} start date`} value={String(config[startKey] ?? '')}
+            onChange={(event) => patchPresetSource(source, { [startKey]: event.target.value })} />
+        </label>
+        <label>
+          <span>End date</span>
+          <input type="date" aria-label={`${task.task_name} end date`} value={String(config[endKey] ?? '')}
+            onChange={(event) => patchPresetSource(source, { [endKey]: event.target.value })} />
+        </label>
+      </div>
+    );
+    const modeField = (rollingLabel: string) => (
+      <label>
+        <span>Date mode</span>
+        <select aria-label={`${task.task_name} date mode`}
+          value={config.date_mode === 'EXPLICIT' ? 'EXPLICIT' : 'ROLLING'}
+          onChange={(event) => replacePresetSource(source, createPresetTaskConfiguration(task, presetTaskContext,
+            { ...config, date_mode: event.target.value }))}>
+          <option value="ROLLING">{rollingLabel}</option>
+          <option value="EXPLICIT">Explicit dates</option>
+        </select>
+      </label>
+    );
+    const checkList = (field: string, values: string[], label: string) => {
+      const selected = Array.isArray(config[field]) ? (config[field] as unknown[]).map(String) : [];
+      return (
+        <fieldset>
+          <legend>{label}</legend>
+          {values.map((value) => (
+            <label key={value}>
+              <input type="checkbox" aria-label={`${task.task_name} ${label} ${value}`} checked={selected.includes(value)}
+                onChange={(event) => patchPresetSource(source, { [field]: event.target.checked
+                  ? [...selected, value] : selected.filter((entry) => entry !== value) })} />
+              {value}
+            </label>
+          ))}
+        </fieldset>
+      );
+    };
+    const dependency = source === 'google-search-console-query-page'
+      ? `Property: ${connection?.site_url ?? 'not connected'}`
+      : source.startsWith('google-ads-')
+        ? `Account: ${connection?.customer_id ?? 'not connected'}`
+        : null;
+    const groupIds = Array.isArray(config.query_group_ids) ? config.query_group_ids.map(String) : [];
+    const datasets = Array.isArray(config.datasets) ? config.datasets.map(String) : [];
+
+    return (
+      <div className="rr-preset-task-fields" data-testid={`preset-task-fields-${task.task_id}`}>
+        {dependency !== null && <p>{dependency} · Workspace connection</p>}
+        {(task.task_id === 'google-ads-search-terms-period' || task.task_id === 'google-ads-conversion-date-performance')
+          && dateFields('requested_date_start', 'requested_date_end')}
+        {source === 'google-analytics-4' && dateFields('start_date', 'end_date')}
+        {(source === 'google-ads-search-terms' || source === 'google-trends') && modeField(`Rolling (${String(task.date_policy ?? 'default')})`)}
+        {(source === 'google-ads-search-terms' || source === 'google-trends') && config.date_mode === 'EXPLICIT'
+          && dateFields('requested_date_start', 'requested_date_end')}
+        {task.task_id === 'google-ads-action-conversions' && (
+          <>
+            <label>
+              <span>Accepted Conversion Actions artifact ID</span>
+              <input aria-label={`${task.task_name} artifact ID`} value={String(config.action_artifact_id ?? '')}
+                onChange={(event) => patchPresetSource(source, { action_artifact_id: event.target.value })} />
+            </label>
+            <label>
+              <span>Conversion action resources (one per line; remove blank lines)</span>
+              <textarea aria-label={`${task.task_name} resources`}
+                value={Array.isArray(config.action_resources) ? config.action_resources.map(String).join('\n') : ''}
+                onChange={(event) => patchPresetSource(source, { action_resources: event.target.value.split(/\r?\n/u).map((line) => line.trim()) })} />
+            </label>
+            {checkList('grains', ['CAMPAIGN', 'AD_GROUP', 'KEYWORD'], 'Grain')}
+            {checkList('date_bases', ['INTERACTION_DATE', 'CONVERSION_DATE'], 'Date basis')}
+            {modeField('Rolling windows')}
+            {config.date_mode === 'EXPLICIT'
+              ? dateFields('requested_date_start', 'requested_date_end')
+              : checkList('windows', ['W7', 'W30', 'WP30'], 'Reporting window')}
+          </>
+        )}
+        {source === 'google-keyword-planner-csv' && (
+          <div>
+            <button type="button" disabled={busy} aria-label={`${task.task_name} choose file`}
+              onClick={async () => {
+                setMessage(null);
+                try {
+                  const result = await window.roofroom.selectDesktopInputFile({ input_kind: 'KEYWORD_PLANNER_CSV' });
+                  if (!result.canceled && result.file_path !== null) patchPresetSource(source, { file_path: result.file_path });
+                } catch (error) {
+                  setMessage(error instanceof Error ? error.message : 'Keyword Planner CSV could not be selected.');
+                }
+              }}>
+              Choose Keyword Planner CSV
+            </button>
+            <p>{typeof config.file_path === 'string' && config.file_path.length > 0 ? `File: ${config.file_path}` : 'No file selected'}</p>
+          </div>
+        )}
+        {source === 'google-trends' && trendsQueryGroups.map((group) => (
+          <label key={group.query_group_id}>
+            <input type="checkbox" checked={groupIds.includes(group.query_group_id)}
+              onChange={(event) => patchPresetSource('google-trends', { query_group_ids: event.target.checked
+                ? [...groupIds, group.query_group_id] : groupIds.filter((id) => id !== group.query_group_id) })} />
+            {group.query_group_id} — {group.query_group_name}
+          </label>
+        ))}
+        {source === 'google-ads-configuration' && GOOGLE_ADS_CONFIGURATION_DATASET_TYPES.map((dataset) => (
+          <label key={dataset}>
+            <input type="checkbox" checked={datasets.includes(dataset)}
+              onChange={(event) => patchPresetSource(source, { datasets: event.target.checked
+                ? [...datasets, dataset] : datasets.filter((entry) => entry !== dataset) })} />
+            {dataset}
+          </label>
+        ))}
+      </div>
+    );
+  };
+
+  const presetSavedSources = Object.entries(presetEditorSources).flatMap(([sourceId, configuration]) => {
+    if (typeof configuration !== 'object' || configuration === null || Array.isArray(configuration)
+      || typeof configuration.included !== 'boolean') return [];
+    const represented = DESKTOP_TASK_CATALOG.some(task => task.task_kind === 'COLLECTION'
+      && task.source_id === sourceId && task.task_id === configuration.task_id);
+    return represented ? [] : [{ sourceId, configuration }];
+  });
+
+  const presetIncludedSaved = presetSavedSources.filter(({ configuration }) => configuration.included === true);
+  const presetIncludedCount = presetIncludedTasks.length + presetIncludedSaved.length;
+  const presetCatalogVisible = presetCatalogOpen || presetIncludedCount === 0;
+  const presetCollectionState = presetIncludedCount === 0 ? 'needs datasets'
+    : presetTaskBlockers.length === 0 ? 'ready' : 'needs attention';
+  const presetRunHint = presetEditorDirty ? 'Save, then Review, to enable Run'
+    : presetTaskBlockers.length > 0 ? 'Resolve the blockers, then Review' : 'Review to enable Run';
+  const presetCollectionRuns = (runHistory ?? [])
+    .filter((run) => collectionIdOfRun(run) === presetId)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const presetLastRun = presetCollectionRuns[0] ?? null;
+  const setPresetSavedSourceIncluded = (sourceId: string, configuration: JsonObject, included: boolean) => {
+    setPresetEditorConfiguration((current) => ({
+      ...current,
+      sources: { ...getReusableSources(current), [sourceId]: { ...configuration, included } },
+    }));
+    setPresetEditorDirty(true);
+    setPresetReview(null);
+  };
+  const renderSavedSourceRow = (sourceId: string, configuration: JsonObject) => (
+    <label key={sourceId} className="rr-ws-included-row" data-testid={`preset-saved-source-${sourceId}`}>
+      <input
+        type="checkbox"
+        checked={configuration.included === true}
+        onChange={(event) => setPresetSavedSourceIncluded(sourceId, configuration, event.target.checked)}
+      />
+      <span>{draft?.source_cards.find((card) => card.source_id === sourceId)?.source_name ?? sourceId}</span>
+      <small>Saved configuration</small>
+    </label>
+  );
+  const presetOrdersSource = presetEditorSources['current-orders-csv'];
+  const presetOrdersImportId = typeof presetOrdersSource === 'object' && presetOrdersSource !== null && !Array.isArray(presetOrdersSource)
+    && typeof presetOrdersSource.accepted_import_artifact_id === 'string' ? presetOrdersSource.accepted_import_artifact_id : '';
+  const blogFinalizePreset = presets.find((preset) => preset.preset_name === 'Blog 6+1 - Manual Review');
+  const blogFinalizeGa4 = blogFinalizePreset
+    ? getReusableSources(blogFinalizePreset.reusable_configuration)['google-analytics-4']
+    : null;
+  const blogFinalizeNeedsRepair = typeof blogFinalizeGa4 === 'object'
+    && blogFinalizeGa4 !== null
+    && !Array.isArray(blogFinalizeGa4)
+    && blogFinalizeGa4.included === true
+    && Array.isArray(blogFinalizeGa4.datasets)
+    && blogFinalizeGa4.datasets.includes('GA4_CONTENT_PERFORMANCE')
+    && blogFinalizeGa4.task_id !== 'google-analytics-4';
   const presetKwpSource = presetEditorSources['google-keyword-planner'];
 
   const presetKwpEnabled =
@@ -3989,6 +4492,10 @@ export function DesktopMultiSourceView() {
     && (presetIkasConfiguration as JsonObject).included === true
     && (presetIkasConfiguration as JsonObject).task_id
       === 'ikas-products-import';
+  const presetSavedIkasSnapshot = typeof presetIkasConfiguration === 'object' && presetIkasConfiguration !== null
+    && !Array.isArray(presetIkasConfiguration) && typeof presetIkasConfiguration.saved_snapshot === 'object'
+    && presetIkasConfiguration.saved_snapshot !== null
+      ? presetIkasConfiguration.saved_snapshot as unknown as IkasProductsSnapshot : null;
 
   const workspacePresets = presets.filter((preset) => (
     preset.workspace_id === workspaceId
@@ -3996,16 +4503,8 @@ export function DesktopMultiSourceView() {
   const selectedPreset = workspacePresets.find((preset) => (
     preset.preset_id === presetId
   )) ?? null;
-  const selectedHomePresetSources = getReusableSources(
-    selectedPreset?.reusable_configuration ?? { sources: {} },
-  );
-  const homePresetIkasConfiguration = selectedHomePresetSources['ikas-products'];
-  const homePresetIncludesIkasProducts =
-    typeof homePresetIkasConfiguration === 'object'
-    && homePresetIkasConfiguration !== null
-    && !Array.isArray(homePresetIkasConfiguration)
-    && homePresetIkasConfiguration.included === true
-    && homePresetIkasConfiguration.task_id === 'ikas-products-import';
+
+  const ikasSnapshotReady = ikasState?.workspace_id === workspaceId && ikasState.active.status === 'READY';
   const dashboardSourceCards = draft?.source_cards ?? [];
   const dashboardReadyCount = dashboardSourceCards.filter((card) => (
     card.readiness_status === 'READY'
@@ -4020,13 +4519,10 @@ export function DesktopMultiSourceView() {
     card.readiness_status === 'CONFIGURATION_REQUIRED'
     || card.readiness_status === 'MANUAL_ACTION_REQUIRED'
   )).length;
-  const recentCompletedRun = runHistory.find((run) => (
-    run.run_status === 'COMPLETED'
-    || run.run_status === 'COMPLETED_WITH_WARNINGS'
-  )) ?? null;
 
   const hasUnsavedTaskInputs =
     selectedIkasFile !== null
+    || selectedOrdersFile !== null
     || selectedKeywordPlannerCsvFile !== null
     || keywordPlannerGroupDrafts.some((row) => (
       row.group_id.length > 0
@@ -4052,7 +4548,9 @@ export function DesktopMultiSourceView() {
 
   const resetTransientEditors = () => {
     setSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
     setPresetSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
     setSelectedKeywordPlannerCsvFile(null);
     setKeywordPlannerGroupDrafts([{
       row_id: 1,
@@ -4088,14 +4586,16 @@ export function DesktopMultiSourceView() {
   const navigateTo = (
     nextView: View,
   ) => {
+    if (blogV2Dirty && nextView !== view && !window.confirm('Discard unfrozen Blog v2 edits?')) return;
     if (!confirmDiscardTransientEdits()) return;
     setMessage(null);
     homePresetReviewRequestId.current += 1;
-    setHomePresetReview(null);
     if (hasTransientEdits) {
       resetTransientEditors();
     }
     setSelectedTask(null);
+    // History always opens as the list; a Run stays reachable through its collection or the list.
+    if (nextView === 'RUNS') setActiveRunState(null);
     setQuickRunReview(null);
     setView(nextView);
   };
@@ -4103,9 +4603,9 @@ export function DesktopMultiSourceView() {
   const changeWorkspace = (
     nextWorkspaceId: string,
   ) => {
+    if (blogV2Dirty && !window.confirm('Discard unfrozen Blog v2 edits?')) return;
     if (!confirmDiscardTransientEdits()) return;
     homePresetReviewRequestId.current += 1;
-    setHomePresetReview(null);
     resetTransientEditors();
     workspaceIdRef.current = nextWorkspaceId;
     runDetailRequestId.current += 1;
@@ -4115,10 +4615,8 @@ export function DesktopMultiSourceView() {
     setActiveRunState(null);
     setRunHistory([]);
     setRunHistoryLoadState(null);
-    homeRunStatesRequestId.current += 1;
-    setHomeUnfinishedRunStates(null);
     setBusy(false);
-    setView('HOME');
+    setView('PRESETS');
   };
 
   const publishedBlogWritingPack =
@@ -4127,6 +4625,401 @@ export function DesktopMultiSourceView() {
     && blogWritingPackResponse.result.package.run_id === activeRunState?.run.run_id
       ? blogWritingPackResponse.result.package
       : null;
+
+  // inCollection: the Run opened from a collection's Results tab; global History keeps its own back control.
+  const renderRunDetail = (inCollection = false) => (
+                <section
+                  className={inCollection ? 'rr-run-detail rr-run-detail-in-collection' : 'rr-panel'}
+                  data-testid="run-detail"
+                >
+                  <div className="rr-run-detail-bar">
+                    <button
+                      type="button"
+                      className="rr-back-button"
+                      onClick={() => {
+                        setActiveRunState(null);
+                        if (!inCollection) void loadRunHistory(workspaceId);
+                      }}
+                    >
+                      {inCollection ? 'Back to collection Results' : 'Back to Run History'}
+                    </button>
+                    {inCollection && (
+                      <button type="button" className="rr-link-action" onClick={() => navigateTo('RUNS')}>
+                        Open in History
+                      </button>
+                    )}
+                  </div>
+
+                  <span
+                    className="rr-kicker"
+                  >
+                    RUN
+                  </span>
+
+                  {inCollection ? <h3>Run detail</h3> : <h1>Run Detail</h1>}
+
+                  <h2>
+                    {getRunDisplayName(activeRunState.run)}
+                  </h2>
+
+                  <p>
+                    Run Status: {formatStatus(activeRunState.run.run_status)}
+                  </p>
+
+                  <dl className="rr-detail-list rr-run-summary">
+                    <div>
+                      <dt>Created</dt>
+                      <dd>{formatTimestamp(activeRunState.run.created_at)}</dd>
+                    </div>
+                    <div>
+                      <dt>Started</dt>
+                      <dd>{formatTimestamp(activeRunState.run.started_at)}</dd>
+                    </div>
+                    <div>
+                      <dt>Completed</dt>
+                      <dd>{formatTimestamp(activeRunState.run.completed_at)}</dd>
+                    </div>
+                  </dl>
+
+                  <details className="rr-technical-details">
+                    <summary>Technical identifiers</summary>
+                    <code>{activeRunState.run.run_id}</code>
+                  </details>
+
+                  <p>
+                    {activeRunState.completed_jobs}
+                    {' / '}
+                    {activeRunState.jobs.length}
+                    {' completed · '}
+                    {activeRunState.failed_jobs}
+                    {' failed'}
+                  </p>
+
+                  <section className="rr-run-monitoring" data-testid="run-monitoring">
+                    {(() => {
+                      const monitoring = summarizeRunMonitoring(activeRunState.jobs);
+                      return (
+                        <>
+                          <p>Configured Jobs: {monitoring.configured_jobs} · Executed: {monitoring.executed_jobs} · Not executed: {monitoring.not_executed_jobs}</p>
+                          <p>Completed: {monitoring.completed_jobs} · Failed: {monitoring.failed_jobs} · Manual action: {monitoring.manual_action_jobs}</p>
+                          <p>Validation: {Object.entries(monitoring.validation_counts).map(([status, count]) => `${formatStatus(status)} ${count}`).join(' · ') || 'none yet'}</p>
+                          <p>Accepted artifacts: {monitoring.artifact_count}</p>
+                        </>
+                      );
+                    })()}
+                  </section>
+
+                  <h2>
+                    Jobs
+                  </h2>
+
+                  <div>
+                    {activeRunState.jobs.map(
+                      (job) => (
+                        <article
+                          key={job.job_id}
+                          className="rr-run-job"
+                        >
+                          <h3>{getJobDisplayName(job)}</h3>
+
+                          <strong>
+                            {job.job_key}
+                          </strong>
+
+                          <p>
+                            Source: {job.source_id}
+                          </p>
+
+                          <p>
+                            Execution: {formatStatus(job.execution_status)}
+                          </p>
+
+                          <p>
+                            Validation: {formatStatus(job.validation_status)}
+                          </p>
+
+                          {getJobBlockerReason(job, activeRunState.job_attempts
+                            ?.filter((attempt) => attempt.job_id === job.job_id)
+                            .slice(-1)[0]?.error_code ?? null) !== null && (
+                            <p className="rr-field-error" data-testid={`job-blocker-${job.job_id}`}>
+                              Blocked: {getJobBlockerReason(job, activeRunState.job_attempts
+                                ?.filter((attempt) => attempt.job_id === job.job_id)
+                                .slice(-1)[0]?.error_code ?? null)}
+                            </p>
+                          )}
+
+                          <p>
+                            Attempts: {job.attempt_count}
+                          </p>
+
+                          {activeRunState.job_attempts
+                            ?.filter((attempt) => attempt.job_id === job.job_id)
+                            .slice(-1)
+                            .map((attempt) => attempt.error_code === null
+                              ? null
+                              : (
+                                <p key={`${attempt.job_id}-${attempt.attempt_number}`}>
+                                  Error: {attempt.error_code}
+                                </p>
+                              ))}
+
+                          <p>
+                            Started: {formatTimestamp(job.started_at)}
+                          </p>
+
+                          <p>
+                            Completed: {formatTimestamp(job.completed_at)}
+                          </p>
+
+                          <details className="rr-technical-details">
+                            <summary>Job identifier</summary>
+                            <code>{job.job_id}</code>
+                          </details>
+
+                          {job.accepted_artifact_id !== null
+                            && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void openAcceptedEvidence(job.job_id)}
+                              >
+                                Open Accepted Evidence
+                              </button>
+                            )}
+                        </article>
+                      ),
+                    )}
+                  </div>
+
+                  {
+                    activeRunState.can_resume
+                      === true
+                    && (
+                      <button
+                        type="button"
+                        className="rr-primary-action"
+                        disabled={
+                          busy
+                        }
+                        onClick={
+                          () =>
+                            void resumeActiveRun()
+                        }
+                      >
+                        Resume Run
+                      </button>
+                    )
+                  }
+
+                  {
+                    activeRunState.run.run_status === 'MANUAL_ACTION_REQUIRED'
+                    && (
+                      <button
+                        type="button"
+                        className="rr-primary-action"
+                        disabled={
+                          busy
+                        }
+                        onClick={
+                          () =>
+                            void continueActiveRun()
+                        }
+                      >
+                        Continue Run
+                      </button>
+                    )
+                  }
+
+                  {
+                    activeRunState.can_retry
+                      === true
+                    && (
+                      <button
+                        type="button"
+                        className="rr-primary-action"
+                        disabled={
+                          busy
+                        }
+                        onClick={
+                          () =>
+                            void retryActiveRun()
+                        }
+                      >
+                        Retry Failed
+                      </button>
+                    )
+                  }
+
+                  {
+                    activeRunState.can_cancel
+                      === true
+                    && (
+                      <button
+                        type="button"
+                        className="rr-primary-action"
+                        disabled={
+                          busy
+                        }
+                        onClick={
+                          () =>
+                            void cancelActiveRun()
+                        }
+                      >
+                        Cancel Run
+                      </button>
+                    )
+                  }
+
+                  {
+                    (
+                      activeRunState.run.run_status === 'COMPLETED'
+                      || activeRunState.run.run_status === 'COMPLETED_WITH_WARNINGS'
+                      || activeRunState.run.run_status === 'FAILED'
+                      || activeRunState.run.run_status === 'CANCELLED'
+                    )
+                    && taskPackageCollectionIntent !== null
+                    && taskPackageCollectionRunId === activeRunState.run.run_id
+                    && (
+                      <button
+                        type="button"
+                        className="rr-primary-action"
+                        disabled={busy}
+                        onClick={() => void reviewTaskPackageAgain()}
+                      >
+                        Review Kampanya Gelişim Again
+                      </button>
+                    )
+                  }
+
+                  {
+                    (
+                      activeRunState.can_export ?? (activeRunState.run.run_status === 'COMPLETED'
+                      || activeRunState.run.run_status === 'COMPLETED_WITH_WARNINGS'
+                      || activeRunState.run.run_status === 'FAILED'
+                      || activeRunState.run.run_status === 'CANCELLED')
+                    )
+                    && (
+                      <div
+                        className="rr-task-detail-actions"
+                      >
+                        {activeRunState.run.run_status === 'RETRY_REQUIRED'
+                          && <p>Partial evidence export · Collection incomplete</p>}
+                        <button
+                          type="button"
+                          className="rr-primary-action"
+                          disabled={
+                            busy
+                          }
+                          onClick={
+                            () =>
+                              void exportActiveRun(
+                                'ALL',
+                              )
+                          }
+                        >
+                          Export All
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={
+                            busy
+                          }
+                          onClick={
+                            () =>
+                              void exportActiveRun(
+                                'SUCCESSFUL_ONLY',
+                              )
+                          }
+                        >
+                          Export Successful Only
+                        </button>
+                        {['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'FAILED', 'CANCELLED'].includes(activeRunState.run.run_status) && <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void buildBlogWritingPack()}
+                        >
+                          Build Blog Writing Pack
+                        </button>}
+                      </div>
+                    )
+                  }
+
+                  {blogWritingPackResponse?.ok === false
+                    && <p>Blog Writing Pack: {formatStatus(blogWritingPackResponse.error.code)}</p>}
+
+                  {blogWritingPackResponse?.ok === true
+                    && blogWritingPackResponse.result.status === 'NOT_READY'
+                    && blogWritingPackResponse.result.run_id === activeRunState.run.run_id
+                    && (
+                      <div>
+                        <p>Blog Writing Pack: NOT READY</p>
+                        <p>Missing: {blogWritingPackResponse.result.missing_datasets.join(', ')}</p>
+                      </div>
+                    )}
+
+                  {publishedBlogWritingPack !== null
+                    && (
+                      <div>
+                        <p>Blog Writing Pack: {publishedBlogWritingPack.coverage_status}</p>
+                        <p>Package: {publishedBlogWritingPack.package_id}</p>
+                        <p>Present: {publishedBlogWritingPack.present_datasets.join(', ') || 'None'}</p>
+                        <p>No Data: {publishedBlogWritingPack.no_data_datasets.join(', ') || 'None'}</p>
+                        <p>Incomplete: {publishedBlogWritingPack.incomplete_datasets.join(', ') || 'None'}</p>
+                        <p>Missing: {publishedBlogWritingPack.missing_datasets.join(', ') || 'None'}</p>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void actOnBlogWritingPack(
+                            'OPEN',
+                            publishedBlogWritingPack.package_id,
+                          )}
+                        >
+                          Open Blog Writing Pack
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void actOnBlogWritingPack(
+                            'REVEAL',
+                            publishedBlogWritingPack.package_id,
+                          )}
+                        >
+                          Reveal Blog Writing Pack
+                        </button>
+                      </div>
+                    )}
+
+                  {exportResult !== null
+                    && exportResult.run_id === activeRunState.run.run_id
+                    && (
+                      <div role="status" aria-live="polite">
+                        <p>Export completed</p>
+                        <p><strong>{exportResult.raw_file_count === undefined
+                          ? 'Raw evidence file count unavailable for this export'
+                          : `Raw evidence files: ${exportResult.raw_file_count}`}</strong></p>
+                        <p>Normalized dataset files: {exportResult.normalized_file_count ?? exportResult.dataset_count}</p>
+                        <p>
+                          Failed or cancelled jobs: {exportResult.failed_count}
+                          {exportResult.unavailable_evidence_count !== undefined
+                            && ` · Jobs without raw evidence: ${exportResult.unavailable_evidence_count}`}
+                        </p>
+                        {(exportResult.normalization_unavailable_count ?? 0) > 0
+                          && <p>Normalized representations unavailable: {exportResult.normalization_unavailable_count}</p>}
+                        {((exportResult.no_data_file_count ?? 0) + (exportResult.low_data_file_count ?? 0)) > 0
+                          && <p>Accepted NO_DATA files: {exportResult.no_data_file_count ?? 0} · Accepted LOW_DATA files: {exportResult.low_data_file_count ?? 0}</p>}
+                        <p>{exportResult.collection_status === 'INCOMPLETE'
+                          ? 'Collection incomplete'
+                          : exportResult.collection_status === 'COMPLETE_WITH_WARNINGS'
+                            ? 'Collection completed with warnings'
+                            : exportResult.collection_status === 'COMPLETE'
+                              ? 'Collection complete'
+                              : 'Collection status unavailable for this export'}</p>
+                        <p>Export destination: <code>{exportResult.export_directory}</code></p>
+                      </div>
+                    )}
+                </section>
+  );
 
   return (
     <main
@@ -4164,7 +5057,7 @@ export function DesktopMultiSourceView() {
                 key={item}
                 type="button"
                 className={
-                  view === item
+                  view === item || item === 'TASKS' && view === 'BLOG V2'
                     ? 'active'
                     : ''
                 }
@@ -4172,7 +5065,7 @@ export function DesktopMultiSourceView() {
                   () => navigateTo(item)
                 }
               >
-                {item}
+                {NAV_LABELS[item]}
               </button>
             ),
           )}
@@ -4261,6 +5154,23 @@ export function DesktopMultiSourceView() {
         <div
           className="rr-content"
         >
+          {workspaceId && typeof window.roofroom.ikasProductsSnapshot === 'function'
+            && (view === 'WORKSPACE' || view === 'BLOG V2' || selectedTask?.task_kind === 'COLLECTION' && selectedTask.source_id === 'ikas-products')
+            && <IkasProductsSnapshotPanel key={workspaceId} workspaceId={workspaceId}
+              refreshKey={`${activeRunState?.run.run_id ?? ''}:${activeRunState?.run.run_status ?? ''}`} onChange={active => {
+              if (workspaceIdRef.current !== workspaceId) return;
+              setIkasState({ workspace_id: workspaceId, active });
+              const snapshot = active.status === 'READY' ? active.snapshot : null;
+              setDraft(current => current?.workspace_id === workspaceId ? { ...current,
+                source_cards: current.source_cards.map(card => card.source_id !== 'ikas-products' ? card : { ...card,
+                  readiness_status: snapshot ? 'READY' : active.status === 'INVALID' ? 'CONFIGURATION_REQUIRED' : 'FILE_REQUIRED',
+                  active_import: snapshot ?? undefined, freshness_status: snapshot ? 'ON_DEMAND' : 'IMPORT_NEEDED',
+                  last_successful_at: snapshot?.imported_at ?? null, next_due_at: null,
+                  configuration_summary: snapshot ? ikasSnapshotLabel(snapshot) : 'No verified active Products import.',
+                }),
+              } : current);
+              setPresetReview(null); setQuickRunReview(null);
+            }} />}
           {message && (
             <p
               className="rr-alert"
@@ -4268,6 +5178,11 @@ export function DesktopMultiSourceView() {
               {message}
             </p>
           )}
+
+          {view === 'BLOG V2' && advancedTabs}
+          {view === 'BLOG V2' && workspaceId !== '' && <BlogWritingPackV2View
+            key={workspaceId} workspace_id={workspaceId} onDirtyChange={setBlogV2Dirty}
+          />}
 
           {selectedTask?.task_kind === 'TASK_PACKAGE'
             && taskPackageReview === null
@@ -4485,7 +5400,8 @@ export function DesktopMultiSourceView() {
               ?? 'UNKNOWN';
 
             const effectiveReadiness =
-              selectedTask.source_id === 'ikas-products'
+              selectedTask.source_id === 'current-orders-csv' && buildCurrentTaskSourceConfiguration(selectedTask) !== null ? 'READY'
+                : selectedTask.source_id === 'ikas-products'
               && selectedIkasFile !== null
                 ? 'READY'
                 : selectedTask.source_id
@@ -4501,12 +5417,17 @@ export function DesktopMultiSourceView() {
                     : readiness;
 
             const hasReviewableQuickRunConfiguration =
-              (
+              (selectedTask.task_id === 'google-ads-action-conversions' && buildCurrentTaskSourceConfiguration(selectedTask) !== null) ||
+              (selectedTask.task_id === 'google-ads-search-terms-period' && buildCurrentTaskSourceConfiguration(selectedTask) !== null) ||
+              (selectedTask.source_id === 'current-orders-csv' && buildCurrentTaskSourceConfiguration(selectedTask) !== null) ||
+              (selectedTask.source_id === 'google-ads-configuration' && buildCurrentTaskSourceConfiguration(selectedTask) !== null) ||
+              isGoogleAdsSixReportsTask(selectedTask.task_id)
+              || (
                 selectedTask.task_id === 'gsc-query-current-previous-28-days'
               )
               || (
                 selectedTask.source_id === 'ikas-products'
-                && selectedIkasFile !== null
+                && (selectedIkasFile !== null || ikasSnapshotReady)
               )
               || (
                 selectedTask.source_id
@@ -4561,12 +5482,6 @@ export function DesktopMultiSourceView() {
             const hasDuplicateKeywordPlannerGroupIds =
               new Set(keywordPlannerGroupIds).size
               !== keywordPlannerGroupIds.length;
-            const serpApiQueryIds = serpApiQueryDrafts
-              .map((row) => row.job_key.trim())
-              .filter((jobKey) => jobKey.length > 0);
-            const hasDuplicateSerpApiQueryIds =
-              new Set(serpApiQueryIds).size
-              !== serpApiQueryIds.length;
             const selectedBitkimarkSitemapUrls = new Set(
               bitkimarkSitemapUrlsInput.split(/\r?\n/u),
             );
@@ -4694,6 +5609,104 @@ export function DesktopMultiSourceView() {
                     <p>
                       {selectedTask.default_summary}
                     </p>
+
+                    {selectedTask.task_id === 'google-ads-search-terms-period' && (
+                      <>
+                        <label>Requested start (inclusive)
+                          <input type="date" aria-label="Search Terms period start" value={searchTermsPeriodStart}
+                            onChange={e => { setSearchTermsPeriodStart(e.target.value); setQuickRunReview(null); }} />
+                        </label>
+                        <label>Requested end (inclusive)
+                          <input type="date" aria-label="Search Terms period end" value={searchTermsPeriodEnd}
+                            onChange={e => { setSearchTermsPeriodEnd(e.target.value); setQuickRunReview(null); }} />
+                        </label>
+                      </>
+                    )}
+
+                    {selectedTask.task_id === 'google-ads-action-conversions' && (
+                      <>
+                        <label>Action reporting customer account
+                          <select aria-label="Action reporting customer account" value={actionCustomerId}
+                            onChange={e => { setActionCustomerId(e.target.value); setQuickRunReview(null); }}>
+                            <option value="">Select an account</option>
+                            {workspaceConnections.filter(c => c.source_id === 'google-ads-search-reporting' && c.customer_id)
+                              .map(c => <option key={c.source_id} value={c.customer_id ?? ''}>{c.customer_id}</option>)}
+                          </select>
+                        </label>
+                        <label>Accepted Conversion Actions artifact ID
+                          <input aria-label="Accepted Conversion Actions artifact ID" value={actionArtifactId}
+                            onChange={e => { setActionArtifactId(e.target.value); setQuickRunReview(null); }} />
+                        </label>
+                        <label>Conversion action resources (one per line)
+                          <textarea aria-label="Conversion action resources" value={actionResourcesInput}
+                            onChange={e => { setActionResourcesInput(e.target.value); setQuickRunReview(null); }} />
+                        </label>
+                        <label>Reporting period
+                          <select aria-label="Action reporting period" value={actionDateMode}
+                            onChange={e => { setActionDateMode(e.target.value as 'ROLLING' | 'EXPLICIT'); setQuickRunReview(null); }}>
+                            <option value="ROLLING">Rolling windows through yesterday</option>
+                            <option value="EXPLICIT">Explicit inclusive dates</option>
+                          </select>
+                        </label>
+                        {actionDateMode === 'EXPLICIT' && (
+                          <>
+                            <label>Requested start (inclusive)
+                              <input type="date" aria-label="Action requested start" value={actionPeriodStart}
+                                onChange={e => { setActionPeriodStart(e.target.value); setQuickRunReview(null); }} />
+                            </label>
+                            <label>Requested end (inclusive)
+                              <input type="date" aria-label="Action requested end" value={actionPeriodEnd}
+                                onChange={e => { setActionPeriodEnd(e.target.value); setQuickRunReview(null); }} />
+                            </label>
+                          </>
+                        )}
+                        {[
+                          { label: 'Grains', values: ['CAMPAIGN', 'AD_GROUP', 'KEYWORD'], selected: actionGrains, set: setActionGrains },
+                          ...(actionDateMode === 'EXPLICIT' ? [] : [{ label: 'Reporting windows', values: ['W7', 'W30', 'WP30'], selected: actionWindows, set: setActionWindows }]),
+                          { label: 'Date bases', values: ['INTERACTION_DATE', 'CONVERSION_DATE'], selected: actionDateBases, set: setActionDateBases },
+                        ].map(group => <fieldset key={group.label}>
+                          <legend>{group.label}</legend>
+                          {group.values.map(value => <label key={value}>
+                            <input type="checkbox" checked={group.selected.includes(value)} onChange={e => {
+                              const checked = e.target.checked;
+                              group.set(current => checked ? [...current, value] : current.filter(v => v !== value));
+                              setQuickRunReview(null);
+                            }} />{value}
+                          </label>)}
+                        </fieldset>)}
+                        <p>Uses existing accepted evidence without recollecting configuration. W7 and W30 end yesterday in the advertiser timezone; WP30 is the preceding 30 days.</p>
+                        <p>Native PURCHASE categories do not establish confirmed commercial purchases. Every action remains separate.</p>
+                      </>
+                    )}
+
+                    {selectedTask.source_id === 'google-ads-configuration' && (
+                      <>
+                        <label>
+                          Configuration customer account
+                          <select aria-label="Configuration customer account" value={adsCustomerId}
+                            onChange={(event) => { setAdsCustomerId(event.target.value); setQuickRunReview(null); }}>
+                            <option value="">Select an account</option>
+                            {workspaceConnections.filter((connection) => connection.source_id === 'google-ads-configuration' && connection.customer_id)
+                              .map((connection) => <option key={connection.source_id} value={connection.customer_id ?? ''}>{connection.customer_id}</option>)}
+                          </select>
+                        </label>
+                        <fieldset>
+                          <legend>Google Ads Configuration datasets</legend>
+                          {GOOGLE_ADS_CONFIGURATION_DATASET_TYPES.map((dataset) => (
+                            <label key={dataset}>
+                              <input type="checkbox" checked={configurationDatasets.includes(dataset)}
+                                onChange={(event) => {
+                                  setConfigurationDatasets((current) => event.target.checked
+                                    ? [...current, dataset] : current.filter((value) => value !== dataset));
+                                  setQuickRunReview(null);
+                                }} />
+                              {dataset}
+                            </label>
+                          ))}
+                          <p>{configurationDatasets.length} datasets selected · current snapshots, no date window.</p>
+                        </fieldset>
+                      </>
+                    )}
 
                     {selectedTask.source_id === 'google-search-console-query-page' && (
                       <>
@@ -4844,16 +5857,30 @@ export function DesktopMultiSourceView() {
                       Input / Connection
                     </h2>
 
-                    {selectedTask.source_id === 'ikas-products'
+                    {selectedTask.source_id === 'current-orders-csv'
+                      ? (
+                        <div className="rr-file-input">
+                          <p>Select an already-anonymized orders CSV. The original file is retained without order analysis.</p>
+                          <div className="rr-input-actions">
+                            <button type="button" className="rr-secondary-action" onClick={() => void selectOrdersCsvFile()}>
+                              {selectedOrdersFile ? 'Replace Orders CSV' : 'Select Orders CSV'}
+                            </button>
+                            {selectedOrdersFile && <button type="button" className="rr-secondary-action" onClick={() => setSelectedOrdersFile(null)}>Remove Orders CSV</button>}
+                          </div>
+                          {selectedOrdersFile && <p>{selectedOrdersFile.file_name} · CSV · {formatFileSize(selectedOrdersFile.file_size_bytes)}</p>}
+                          {renderOrdersImportSelect(selectedOrdersImport, (artifactId) => { setSelectedOrdersImport(artifactId); setSelectedOrdersFile(null); })}
+                        </div>
+                      )
+                      : selectedTask.source_id === 'ikas-products'
                       ? (
                         <div
                           className="rr-file-input"
                         >
                           <p>
-                            Products XLSX input is required for this task.
+                            Import a Products XLSX to create or explicitly replace the active Workspace snapshot.
                           </p>
                           <p>
-                            Previous completed İkas Runs remain separate evidence. They do not supply the Products XLSX input for this Run; select a file and Review before Start.
+                            An active accepted import is reused without selecting a file. A replacement becomes active only after successful acceptance; original Run provenance is preserved.
                           </p>
 
                           <div className="rr-input-actions">
@@ -5055,6 +6082,32 @@ export function DesktopMultiSourceView() {
                             <p>
                               Define explicit named groups. Separate keywords with commas.
                             </p>
+                            <p>Upload Keywords CSV populates an API request group only; it does not import Google Ads metrics.</p>
+
+                            <div className="rr-input-actions">
+                              <button
+                                type="button"
+                                className="rr-secondary-action"
+                                disabled={busy}
+                                onClick={() => void selectKeywordListCsvFile()}
+                              >
+                                Upload Keywords CSV
+                              </button>
+                              <button
+                                type="button"
+                                className="rr-primary-action"
+                                disabled={busy || !workspaceId
+                                  || parseKeywordPlannerGroups(keywordPlannerGroupDrafts) === null}
+                                onClick={() => void saveKeywordPlannerGroups()}
+                              >
+                                Save Changes
+                              </button>
+                            </div>
+                            {keywordPlannerImported && (
+                              <p data-testid="keyword-list-import-count">
+                                Imported {keywordPlannerImported.keyword_count} keywords from {keywordPlannerImported.file_name}.
+                              </p>
+                            )}
 
                             <div className="rr-structured-editor">
                               {keywordPlannerGroupDrafts.map((row, index) => (
@@ -5086,7 +6139,7 @@ export function DesktopMultiSourceView() {
                                   </label>
                                   <label>
                                     <span>Keywords</span>
-                                    <input
+                                    <textarea
                                       aria-label={`Keyword group ${index + 1} keywords`}
                                       value={row.keywords}
                                       onChange={(event) => updateKeywordPlannerGroupDraft(
@@ -5124,63 +6177,21 @@ export function DesktopMultiSourceView() {
                         )
                       : selectedTask.source_id === 'serpapi'
                         ? (
-                          <div className="rr-file-input">
-                            <p>
-                              Define an explicit on-demand query batch with stable query IDs.
-                            </p>
-
-                            <div className="rr-structured-editor">
-                              {serpApiQueryDrafts.map((row, index) => (
-                                <fieldset key={row.row_id}>
-                                  <legend>SERP query {index + 1}</legend>
-                                  <label>
-                                    <span>Query ID</span>
-                                    <input
-                                      aria-label={`SERP query ${index + 1} ID`}
-                                      value={row.job_key}
-                                      onChange={(event) => updateSerpApiQueryDraft(
-                                        row.row_id,
-                                        'job_key',
-                                        event.target.value,
-                                      )}
-                                    />
-                                  </label>
-                                  <label>
-                                    <span>Query text</span>
-                                    <input
-                                      aria-label={`SERP query ${index + 1} text`}
-                                      value={row.query}
-                                      onChange={(event) => updateSerpApiQueryDraft(
-                                        row.row_id,
-                                        'query',
-                                        event.target.value,
-                                      )}
-                                    />
-                                  </label>
-                                  {serpApiQueryDrafts.length > 1 && (
-                                    <button
-                                      type="button"
-                                      className="rr-secondary-action"
-                                      onClick={() => removeSerpApiQueryDraft(row.row_id)}
-                                    >
-                                      Remove SERP query {index + 1}
-                                    </button>
-                                  )}
-                                </fieldset>
-                              ))}
-                            </div>
-
-                            {hasDuplicateSerpApiQueryIds && (
-                              <p className="rr-field-error">Query IDs must be unique.</p>
+                          <div className="rr-file-input" data-testid="serpapi-bulk-input">
+                            <p>Enter SERP queries in one go. Each query becomes one SERP snapshot Job.</p>
+                            <BulkTermsInput
+                              label="SERP queries"
+                              noun="query"
+                              terms={serpApiQueryDrafts.map((row) => row.query).filter((query) => query.trim().length > 0)}
+                              onChange={setSerpApiQueryTerms}
+                              disabled={busy}
+                            />
+                            {preparedSerpApiQueries !== null && (
+                              <details className="rr-ws-details">
+                                <summary>Query IDs</summary>
+                                <ul>{preparedSerpApiQueries.map((query) => <li key={query.job_key}><code>{query.job_key}</code> · {query.query}</li>)}</ul>
+                              </details>
                             )}
-
-                            <button
-                              type="button"
-                              className="rr-secondary-action"
-                              onClick={addSerpApiQueryDraft}
-                            >
-                              Add SERP query
-                            </button>
                           </div>
                         )
                       : (
@@ -5339,18 +6350,22 @@ export function DesktopMultiSourceView() {
 
                   <span
                     className={
-                      quickRunReview.review.can_start
+                      (quickRunReview.review.can_start || isIkasReuseOnlyReview(quickRunReview.review))
                         ? 'rr-status rr-status-ready'
                         : 'rr-status rr-status-file_required'
                     }
                   >
                     {
-                      quickRunReview.review.can_start
+                      (quickRunReview.review.can_start || isIkasReuseOnlyReview(quickRunReview.review))
                         ? 'READY'
                         : 'BLOCKED'
                     }
                   </span>
                 </header>
+                {isIkasReuseOnlyReview(quickRunReview.review) && <p>
+                  The active Products import is READY. No new acquisition or Run is needed. Select a new XLSX only to replace it.
+                </p>}
+
 
                 <div
                   className="rr-detail-sections"
@@ -5406,13 +6421,14 @@ export function DesktopMultiSourceView() {
                           {
                             quickRunReview
                               .review
-                              .can_start
+                              .can_start || isIkasReuseOnlyReview(quickRunReview.review)
                               ? 'READY'
                               : 'BLOCKED'
                           }
                         </dd>
                       </div>
                     </dl>
+                    <ReviewedAcceptedImports review={quickRunReview.review} />
                   </section>
 
                   <section
@@ -5429,7 +6445,9 @@ export function DesktopMultiSourceView() {
                     </h2>
 
                     {
-                      selectedTask.source_id === 'ikas-products'
+                      selectedTask.source_id === 'current-orders-csv'
+                        ? <p>{selectedOrdersFile?.file_name ?? selectedOrdersImport}</p>
+                        : selectedTask.source_id === 'ikas-products'
                       && selectedIkasFile !== null
                         ? (
                           <div
@@ -5460,7 +6478,7 @@ export function DesktopMultiSourceView() {
                               </code>
                             </div>
                           )
-                        : selectedTask.source_id === 'google-ads-search-terms'
+                        : (selectedTask.source_id === 'google-ads-search-terms' || selectedTask.source_id === 'google-ads-configuration')
                           ? (
                             <div>
                               {getPresetReviewedScopes(quickRunReview.review).map((scope) => (
@@ -5468,7 +6486,7 @@ export function DesktopMultiSourceView() {
                                   {scope.details.map((detail) => <p key={detail}>{detail}</p>)}
                                 </div>
                               ))}
-                              <p>Requested dates are inclusive.</p>
+                              {selectedTask.source_id === 'google-ads-search-terms' && <p>Requested dates are inclusive.</p>}
                             </div>
                           )
                         : (
@@ -5483,6 +6501,43 @@ export function DesktopMultiSourceView() {
                 {selectedTask.source_id === 'google-ads-search-terms' && (
                   <p>Selected account: {String((((quickRunReview.review.reviewed_draft?.resolved_configuration.sources as JsonObject | undefined)?.['google-ads-search-terms']) as JsonObject | undefined)?.customer_id ?? 'Unavailable')}</p>
                 )}
+
+                {selectedTask.task_id === 'google-ads-action-conversions' && (() => {
+                  const source = (quickRunReview.review.reviewed_draft?.resolved_configuration.sources as JsonObject | undefined)?.['google-ads-search-reporting'] as JsonObject | undefined;
+                  const proof = source?.action_metadata_evidence as JsonObject | undefined;
+                  return <section aria-label="Action-specific conversion scope" className="rr-panel rr-detail-panel">
+                    <h2>Action-specific conversion scope</h2>
+                    <p>{quickRunReview.review.included_sources.length} source · {quickRunReview.review.job_count} Jobs</p>
+                    <p>Customer: {String(source?.customer_id ?? 'Unavailable')} · Timezone: {String(source?.time_zone ?? 'Unavailable')}</p>
+                    <p>{String(source?.interpretation ?? 'Accepted evidence required before Start.')}</p>
+                    {Array.isArray(proof?.rows) && proof.rows.map((item, index) => {
+                      const row = item as JsonObject;
+                      return <p key={index}>{String(row.conversion_action_resource_name)} · {String(row.conversion_action_name)} · {String(row.conversion_action_category)} · Owner: {String(row.owner_customer ?? 'Not returned')}</p>;
+                    })}
+                    {Array.isArray(source?.jobs) && source.jobs.map((item, index) => {
+                      const job = item as JsonObject;
+                      const query = (source.review_queries as JsonObject[] | undefined)?.[index]?.query;
+                      return <details key={index}>
+                        <summary>{String(job.dataset_type)} · {String(job.window_id)} · {String(job.date_basis)} · {String(job.requested_date_start)} → {String(job.requested_date_end)}</summary>
+                        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{String(query ?? '')}</pre>
+                      </details>;
+                    })}
+                  </section>;
+                })()}
+                {isGoogleAdsSixReportsTask(selectedTask.task_id) && (() => {
+                  const source = (quickRunReview.review.reviewed_draft?.resolved_configuration.sources as JsonObject | undefined)?.['google-ads-search-reporting'] as JsonObject | undefined;
+                  if (!source) return null;
+                  return <section className="rr-panel rr-detail-panel" aria-label="Six SEARCH reports scope">
+                    <h2>{`Six SEARCH Reports — ${GOOGLE_ADS_SIX_REPORTS_WINDOWS[selectedTask.task_id]?.window_label ?? 'W30'}`}</h2>
+                    <p>Source: google-ads-search-reporting · Schema v2 · SEARCH only</p>
+                    <p>Account: {String(source.customer_id)} · Advertiser timezone: {String(source.time_zone)}</p>
+                    <p>Dates: {String(source.requested_date_start)} → {String(source.requested_date_end)} (inclusive)</p>
+                    <p>Account and calendar verified from ACCEPTED metadata. A changed advertiser day requires a new Review.</p>
+                    {(source.review_queries as JsonObject[]).map(query => <details key={String(query.job_key)}>
+                      <summary>{String(query.job_key)} — native query</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{String(query.query)}</pre>
+                    </details>)}
+                  </section>;
+                })()}
 
                 {selectedTask.task_id === 'google-ads-conversion-date-performance' && (
                   <section className="rr-panel rr-detail-panel">
@@ -5505,6 +6560,24 @@ export function DesktopMultiSourceView() {
                       <p>End date: {source.end_date}</p>
                     </section>
                   );
+                })()}
+
+                {[GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK].includes(selectedTask.task_id) && (() => {
+                  const sources = quickRunReview.review.reviewed_draft?.resolved_configuration.sources as JsonObject | undefined;
+                  const page = sources?.['google-search-console-query-page'] as JsonObject | undefined;
+                  const ranges = page?.date_ranges as JsonObject[] | undefined;
+                  const proof = page?.finality_evidence as JsonObject | undefined;
+                  return <section className="rr-panel rr-detail-panel" aria-label="GSC finalized scope">
+                    <h2>{selectedTask.task_id === GSC_FINALITY_DISCOVERY_TASK ? 'GSC Finality Discovery' : 'Finalized GSC — Two Current Jobs'}</h2>
+                    <p>Property: {String(page?.site_url ?? gscSiteUrl)}</p>
+                    <p>Calendar: America/Los_Angeles · Search: web · Country: TUR</p>
+                    {ranges?.map(range => <p key={String(range.job_key)}>{String(range.requested_date_start)} → {String(range.requested_date_end)}</p>)}
+                    {proof && <><p>Provider incomplete boundary: {String(proof.first_incomplete_date)}</p>
+                      <p>Boundary received: {String(proof.response_received_at)}</p><p>Evidence artifact: {String(proof.artifact_id)}</p></>}
+                    {selectedTask.task_id === GSC_FINALIZED_REPORTS_TASK && <><p>gsc-query-current-28 · google-search-console-query</p>
+                      <p>gsc-query-page-current-28-days · google-search-console-query-page</p>
+                      <p>No previous-period Job. Provider query/page row limits remain; missing rows are not zero.</p></>}
+                  </section>;
                 })()}
 
                 {selectedTask.task_id === 'gsc-query-current-previous-28-days' && (() => {
@@ -5644,11 +6717,22 @@ export function DesktopMultiSourceView() {
                         <p>Customer: …{scope.customerId.slice(-4)}</p>
                         <p>Dataset: {scope.datasetType}</p>
                         <p>Keyword groups: {scope.groups.length}</p>
+                        <p>
+                          Historical scope: {scope.groups[0]?.requested_date_start}
+                          {' → '}
+                          {scope.groups[0]?.requested_date_end}
+                        </p>
 
                         {scope.groups.map(
                           (group) => (
                             <div key={group.group_id}>
-                              <p>{group.group_id}: {group.keywords.join(', ')}</p>
+                              <p>{group.group_id} — {group.group_name}</p>
+                              <p>Keywords: {JSON.stringify(group.keywords)}</p>
+                              <p>
+                                Historical dates: {group.requested_date_start}
+                                {' → '}
+                                {group.requested_date_end}
+                              </p>
                               <p>{group.group_id} targeting: {group.country_code === 'TR' ? 'Turkey (TR)' : group.country_code} · {group.language_code === 'tr' ? 'Turkish (tr)' : group.language_code} · {group.keyword_plan_network === 'GOOGLE_SEARCH' ? 'Google Search (GOOGLE_SEARCH)' : group.keyword_plan_network}</p>
                             </div>
                           ),
@@ -5783,322 +6867,13 @@ export function DesktopMultiSourceView() {
               </section>
             )}
 
-          {!selectedTask
-            && view ===
-            'HOME'
-            && (
-              <>
-                <div
-                  className="rr-page-head"
-                >
-                  <div>
-                    <span
-                      className="rr-kicker"
-                    >
-                      HOME
-                    </span>
-
-                    <h1>
-                      Collection Operations
-                    </h1>
-
-                    <p>
-                      Inspect readiness and run traceable collection work from one Workspace.
-                    </p>
-                  </div>
-                </div>
-
-                <section
-                  className="rr-dashboard"
-                  data-testid="operations-dashboard"
-                >
-                  <button type="button" onClick={() => navigateTo('TASKS')}>
-                    <strong>{dashboardReadyCount} ready</strong>
-                    <span>Open runnable sources</span>
-                  </button>
-                  <button type="button" onClick={() => navigateTo('WORKSPACE')}>
-                    <strong>{dashboardConnectionCount} need connection</strong>
-                    <span>Manage source access</span>
-                  </button>
-                  <button type="button" onClick={() => navigateTo('TASKS')}>
-                    <strong>{dashboardImportCount} need import</strong>
-                    <span>Select current provider files</span>
-                  </button>
-                  <button type="button" onClick={() => navigateTo('TASKS')}>
-                    <strong>{dashboardAttentionCount} source readiness issue{dashboardAttentionCount === 1 ? '' : 's'}</strong>
-                    <span>Resolve configuration or manual action</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={recentCompletedRun === null}
-                    onClick={() => {
-                      if (recentCompletedRun === null) return;
-                      setView('RUNS');
-                      void openHistoryRun(recentCompletedRun.run_id);
-                    }}
-                  >
-                    <strong>Recent completed work</strong>
-                    <span>
-                      {recentCompletedRun === null
-                        ? 'No completed runs yet'
-                        : `${getRunDisplayName(recentCompletedRun)} · ${formatTimestamp(recentCompletedRun.completed_at)}`}
-                    </span>
-                  </button>
-                </section>
-
-                <button
-                  type="button"
-                  className="rr-secondary-action"
-                  onClick={() => navigateTo('TASKS')}
-                >
-                  Browse all tasks
-                </button>
-
-                <section className="rr-panel" data-testid="home-active-runs">
-                  <span className="rr-kicker">ACTIVE / UNFINISHED RUNS</span>
-                  <h2>Work in this Workspace</h2>
-                  {homeUnfinishedRunStates?.workspace_id !== workspaceId
-                    || homeUnfinishedRunStates.loading
-                    ? <p>Loading persisted Run state...</p>
-                    : homeUnfinishedRunStates.error !== null
-                      ? <p className="rr-field-error">
-                          Persisted Run History could not be loaded: {homeUnfinishedRunStates.error}
-                        </p>
-                      : (
-                        <>
-                          {homeUnfinishedRunStates.detailError !== null && (
-                            <p className="rr-field-error">
-                              {homeUnfinishedRunStates.detailError}
-                            </p>
-                          )}
-                          {homeUnfinishedRunStates.runs.length === 0
-                            ? homeUnfinishedRunStates.detailError === null
-                              ? <p>No active or unfinished Runs in this Workspace.</p>
-                              : null
-                            : (
-                          <div className="rr-operational-list">
-                            {homeUnfinishedRunStates.runs.map((state) => (
-                              <article key={state.run.run_id} data-testid="home-unfinished-run">
-                                <strong>{getRunDisplayName(state.run)}</strong>
-                                <span>Run status: {formatStatus(state.run.run_status)}</span>
-                                <small>{state.run.run_id}</small>
-                                <p>Sources: {state.run.selected_sources.join(', ')}</p>
-                                <button
-                                  type="button"
-                                  className="rr-secondary-action"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setView('RUNS');
-                                    void openHistoryRun(state.run.run_id);
-                                  }}
-                                >
-                                  Open Run
-                                </button>
-                              </article>
-                            ))}
-                          </div>
-                            )}
-                        </>
-                      )}
-                </section>
-
-                <section
-                  className="rr-preset-run"
-                >
-                  <div>
-                    <span
-                      className="rr-kicker"
-                    >
-                      PRESET RUN
-                    </span>
-
-                    <h2>
-                      Reusable multi-task collection
-                    </h2>
-
-                    <p>
-                      Provider execution starts only after Review.
-                    </p>
-                  </div>
-
-                  <label>
-                    <span>
-                      Saved Preset
-                    </span>
-
-                    <select
-                      aria-label="Saved Preset"
-                      value={
-                        presetId
-                      }
-                      disabled={
-                        workspacePresets.length
-                        === 0
-                      }
-                      onChange={
-                        (event) => {
-                          homePresetReviewRequestId.current += 1;
-                          setHomePresetReview(null);
-                          setPresetSelectedIkasFile(null);
-                          setPresetId(
-                            event
-                              .target
-                              .value,
-                          );
-                        }
-                      }
-                    >
-                      {workspacePresets.length
-                        === 0
-                        && (
-                          <option
-                            value=""
-                          >
-                            No saved preset
-                          </option>
-                        )}
-
-                      {workspacePresets.map(
-                        (
-                          preset,
-                        ) => (
-                          <option
-                            key={preset.preset_id}
-                            value={preset.preset_id}
-                          >
-                            {preset.preset_name}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                  {workspacePresets.length === 0 && (
-                    <p>No Saved Presets in this Workspace.</p>
-                  )}
-                  <button
-                    type="button"
-                    className="rr-primary-action"
-                    disabled={
-                      !workspaceId
-                      || workspacePresets.length === 0
-                      || selectedPreset === null
-                      || hasUnsavedTaskInputs
-                      || hasUnsavedPresetEdits
-                      || busy
-                    }
-                    onClick={() => void reviewHomePreset()}
-                  >
-                    Review Run
-                  </button>
-
-                  {homePresetIncludesIkasProducts && (
-                    <div className="rr-file-input" data-testid="home-preset-ikas-input">
-                      <p>İkas Products needs a current XLSX selected for this Run; it is not stored in the Saved Preset.</p>
-                      <div className="rr-input-actions">
-                        <button
-                          type="button"
-                          className="rr-secondary-action"
-                          onClick={() => void selectPresetIkasProductsFile()}
-                        >
-                          {presetSelectedIkasFile === null
-                            ? 'Select Products XLSX for Run'
-                            : 'Replace Products XLSX for Run'}
-                        </button>
-                      </div>
-                      {presetSelectedIkasFile && (
-                        <div className="rr-selected-file">
-                          <strong>{presetSelectedIkasFile.file_name}</strong>
-                          <span>{presetSelectedIkasFile.file_type} · {formatFileSize(presetSelectedIkasFile.file_size_bytes)}</span>
-                          <code>{presetSelectedIkasFile.file_path}</code>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </section>
-
-                {homePresetReview
-                  && homePresetReview.workspace_id === workspaceId
-                  && homePresetReview.preset_id === presetId
-                  && (
-                    <div className="rr-preset-review" data-testid="home-preset-review">
-                      <strong>
-                        {homePresetReview.review.included_sources.length}
-                        {' sources · '}
-                        {homePresetReview.review.job_count}
-                        {' jobs'}
-                      </strong>
-                      <p>
-                        Workspace: {homePresetReview.review.workspace.workspace_name}
-                        {' · '}
-                        {homePresetReview.review.workspace.workspace_id}
-                      </p>
-                      <p>
-                        Saved preset: {selectedPreset?.preset_name ?? homePresetReview.preset_id}
-                        {' · '}
-                        {homePresetReview.preset_id}
-                      </p>
-                      {homePresetReview.review.reviewed_draft !== null && (
-                        <>
-                          <p>
-                            Reference date:{' '}
-                            {homePresetReview.review.reviewed_draft.reference_date}
-                          </p>
-                          {getPresetReviewedScopes(homePresetReview.review).map((scope) => (
-                            <div key={scope.sourceId}>
-                              <strong>{scope.sourceName}</strong>
-                              {scope.taskName !== null && <p>Task: {scope.taskName}</p>}
-                              {scope.details.map((detail) => <p key={detail}>{detail}</p>)}
-                            </div>
-                          ))}
-                          {getPresetReviewedInputNames(homePresetReview.review).map((name) => (
-                            <p key={name}>Run input: {name}</p>
-                          ))}
-                        </>
-                      )}
-                      {homePresetReview.review.source_cards
-                        .filter((card) => card.included)
-                        .map((card) => (
-                          <p key={card.source_id}>
-                            {card.source_name}: {formatStatus(card.readiness_status)}
-                          </p>
-                        ))}
-                      {homePresetReview.review.blocking_sources.length > 0 && (
-                        <p className="rr-field-error">
-                          Blocked: {homePresetReview.review.blocking_sources.join(', ')}
-                        </p>
-                      )}
-                      {Boolean(homePresetReview.review.planning_blocking_sources?.length) && (
-                        <p className="rr-field-error">
-                          Planning blocked: {homePresetReview.review.planning_blocking_sources.join(', ')}
-                        </p>
-                      )}
-                      {homePresetReview.review.planning_blocking_reasons?.map((reason) => (
-                        <p className="rr-field-error" key={reason}>{reason}</p>
-                      ))}
-                      <button
-                        type="button"
-                        className="rr-primary-action"
-                        disabled={
-                          busy
-                          || !homePresetReview.review.can_start
-                          || homePresetReview.review.job_count <= 0
-                          || homePresetReview.review.reviewed_draft === null
-                        }
-                        onClick={() => void startHomeReviewedPreset()}
-                      >
-                        Start Run
-                      </button>
-                    </div>
-                  )}
-
-              </>
-            )}
 
           {!selectedTask
             && view ===
             'TASKS'
             && (
               <>
+                {advancedTabs}
                 <div
                   className="rr-page-head"
                 >
@@ -6125,433 +6900,43 @@ export function DesktopMultiSourceView() {
               </>
             )}
 
-          {!selectedTask
-            && view === 'RUNS'
-            && activeRunState !== null
-            && (
-              <section
-                className="rr-panel"
-              >
-                <button
-                  type="button"
-                  className="rr-back-button"
-                  onClick={() => {
-                    setActiveRunState(null);
-                    void loadRunHistory(workspaceId);
-                  }}
-                >
-                  Back to Run History
-                </button>
-
-                <span
-                  className="rr-kicker"
-                >
-                  RUN
-                </span>
-
-                <h1>
-                  Run Detail
-                </h1>
-
-                <h2>
-                  {getRunDisplayName(activeRunState.run)}
-                </h2>
-
-                <p>
-                  Run Status: {formatStatus(activeRunState.run.run_status)}
-                </p>
-
-                <dl className="rr-detail-list rr-run-summary">
-                  <div>
-                    <dt>Created</dt>
-                    <dd>{formatTimestamp(activeRunState.run.created_at)}</dd>
-                  </div>
-                  <div>
-                    <dt>Started</dt>
-                    <dd>{formatTimestamp(activeRunState.run.started_at)}</dd>
-                  </div>
-                  <div>
-                    <dt>Completed</dt>
-                    <dd>{formatTimestamp(activeRunState.run.completed_at)}</dd>
-                  </div>
-                </dl>
-
-                <details className="rr-technical-details">
-                  <summary>Technical identifiers</summary>
-                  <code>{activeRunState.run.run_id}</code>
-                </details>
-
-                <p>
-                  {activeRunState.completed_jobs}
-                  {' / '}
-                  {activeRunState.jobs.length}
-                  {' completed · '}
-                  {activeRunState.failed_jobs}
-                  {' failed'}
-                </p>
-
-                <h2>
-                  Jobs
-                </h2>
-
-                <div>
-                  {activeRunState.jobs.map(
-                    (job) => (
-                      <article
-                        key={job.job_id}
-                        className="rr-run-job"
-                      >
-                        <h3>{getJobDisplayName(job)}</h3>
-
-                        <strong>
-                          {job.job_key}
-                        </strong>
-
-                        <p>
-                          Source: {job.source_id}
-                        </p>
-
-                        <p>
-                          Execution: {formatStatus(job.execution_status)}
-                        </p>
-
-                        <p>
-                          Validation: {formatStatus(job.validation_status)}
-                        </p>
-
-                        <p>
-                          Attempts: {job.attempt_count}
-                        </p>
-
-                        {activeRunState.job_attempts
-                          ?.filter((attempt) => attempt.job_id === job.job_id)
-                          .slice(-1)
-                          .map((attempt) => attempt.error_code === null
-                            ? null
-                            : (
-                              <p key={`${attempt.job_id}-${attempt.attempt_number}`}>
-                                Error: {attempt.error_code}
-                              </p>
-                            ))}
-
-                        <p>
-                          Started: {formatTimestamp(job.started_at)}
-                        </p>
-
-                        <p>
-                          Completed: {formatTimestamp(job.completed_at)}
-                        </p>
-
-                        <details className="rr-technical-details">
-                          <summary>Job identifier</summary>
-                          <code>{job.job_id}</code>
-                        </details>
-
-                        {job.accepted_artifact_id !== null
-                          && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void openAcceptedEvidence(job.job_id)}
-                            >
-                              Open Accepted Evidence
-                            </button>
-                          )}
-                      </article>
-                    ),
-                  )}
-                </div>
-
-                {
-                  activeRunState.can_resume
-                    === true
-                  && (
-                    <button
-                      type="button"
-                      className="rr-primary-action"
-                      disabled={
-                        busy
-                      }
-                      onClick={
-                        () =>
-                          void resumeActiveRun()
-                      }
-                    >
-                      Resume Run
-                    </button>
-                  )
-                }
-
-                {
-                  activeRunState.run.run_status === 'MANUAL_ACTION_REQUIRED'
-                  && (
-                    <button
-                      type="button"
-                      className="rr-primary-action"
-                      disabled={
-                        busy
-                      }
-                      onClick={
-                        () =>
-                          void continueActiveRun()
-                      }
-                    >
-                      Continue Run
-                    </button>
-                  )
-                }
-
-                {
-                  activeRunState.can_retry
-                    === true
-                  && (
-                    <button
-                      type="button"
-                      className="rr-primary-action"
-                      disabled={
-                        busy
-                      }
-                      onClick={
-                        () =>
-                          void retryActiveRun()
-                      }
-                    >
-                      Retry Failed
-                    </button>
-                  )
-                }
-
-                {
-                  activeRunState.can_cancel
-                    === true
-                  && (
-                    <button
-                      type="button"
-                      className="rr-primary-action"
-                      disabled={
-                        busy
-                      }
-                      onClick={
-                        () =>
-                          void cancelActiveRun()
-                      }
-                    >
-                      Cancel Run
-                    </button>
-                  )
-                }
-
-                {
-                  (
-                    activeRunState.run.run_status === 'COMPLETED'
-                    || activeRunState.run.run_status === 'COMPLETED_WITH_WARNINGS'
-                    || activeRunState.run.run_status === 'FAILED'
-                    || activeRunState.run.run_status === 'CANCELLED'
-                  )
-                  && taskPackageCollectionIntent !== null
-                  && taskPackageCollectionRunId === activeRunState.run.run_id
-                  && (
-                    <button
-                      type="button"
-                      className="rr-primary-action"
-                      disabled={busy}
-                      onClick={() => void reviewTaskPackageAgain()}
-                    >
-                      Review Kampanya Gelişim Again
-                    </button>
-                  )
-                }
-
-                {
-                  (
-                    activeRunState.can_export ?? (activeRunState.run.run_status === 'COMPLETED'
-                    || activeRunState.run.run_status === 'COMPLETED_WITH_WARNINGS'
-                    || activeRunState.run.run_status === 'FAILED'
-                    || activeRunState.run.run_status === 'CANCELLED')
-                  )
-                  && (
-                    <div
-                      className="rr-task-detail-actions"
-                    >
-                      {activeRunState.run.run_status === 'RETRY_REQUIRED'
-                        && <p>Partial evidence export · Collection incomplete</p>}
-                      <button
-                        type="button"
-                        className="rr-primary-action"
-                        disabled={
-                          busy
-                        }
-                        onClick={
-                          () =>
-                            void exportActiveRun(
-                              'ALL',
-                            )
-                        }
-                      >
-                        Export All
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={
-                          busy
-                        }
-                        onClick={
-                          () =>
-                            void exportActiveRun(
-                              'SUCCESSFUL_ONLY',
-                            )
-                        }
-                      >
-                        Export Successful Only
-                      </button>
-                      {['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'FAILED', 'CANCELLED'].includes(activeRunState.run.run_status) && <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void buildBlogWritingPack()}
-                      >
-                        Build Blog Writing Pack
-                      </button>}
-                    </div>
-                  )
-                }
-
-                {blogWritingPackResponse?.ok === false
-                  && <p>Blog Writing Pack: {formatStatus(blogWritingPackResponse.error.code)}</p>}
-
-                {blogWritingPackResponse?.ok === true
-                  && blogWritingPackResponse.result.status === 'NOT_READY'
-                  && blogWritingPackResponse.result.run_id === activeRunState.run.run_id
-                  && (
-                    <div>
-                      <p>Blog Writing Pack: NOT READY</p>
-                      <p>Missing: {blogWritingPackResponse.result.missing_datasets.join(', ')}</p>
-                    </div>
-                  )}
-
-                {publishedBlogWritingPack !== null
-                  && (
-                    <div>
-                      <p>Blog Writing Pack: {publishedBlogWritingPack.coverage_status}</p>
-                      <p>Package: {publishedBlogWritingPack.package_id}</p>
-                      <p>Present: {publishedBlogWritingPack.present_datasets.join(', ') || 'None'}</p>
-                      <p>No Data: {publishedBlogWritingPack.no_data_datasets.join(', ') || 'None'}</p>
-                      <p>Incomplete: {publishedBlogWritingPack.incomplete_datasets.join(', ') || 'None'}</p>
-                      <p>Missing: {publishedBlogWritingPack.missing_datasets.join(', ') || 'None'}</p>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void actOnBlogWritingPack(
-                          'OPEN',
-                          publishedBlogWritingPack.package_id,
-                        )}
-                      >
-                        Open Blog Writing Pack
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void actOnBlogWritingPack(
-                          'REVEAL',
-                          publishedBlogWritingPack.package_id,
-                        )}
-                      >
-                        Reveal Blog Writing Pack
-                      </button>
-                    </div>
-                  )}
-
-                {exportResult !== null
-                  && exportResult.run_id === activeRunState.run.run_id
-                  && (
-                    <div role="status" aria-live="polite">
-                      <p>Export completed</p>
-                      <p><strong>{exportResult.raw_file_count === undefined
-                        ? 'Raw evidence file count unavailable for this export'
-                        : `Raw evidence files: ${exportResult.raw_file_count}`}</strong></p>
-                      <p>Normalized dataset files: {exportResult.normalized_file_count ?? exportResult.dataset_count}</p>
-                      <p>
-                        Failed or cancelled jobs: {exportResult.failed_count}
-                        {exportResult.unavailable_evidence_count !== undefined
-                          && ` · Jobs without raw evidence: ${exportResult.unavailable_evidence_count}`}
-                      </p>
-                      {(exportResult.normalization_unavailable_count ?? 0) > 0
-                        && <p>Normalized representations unavailable: {exportResult.normalization_unavailable_count}</p>}
-                      {((exportResult.no_data_file_count ?? 0) + (exportResult.low_data_file_count ?? 0)) > 0
-                        && <p>Accepted NO_DATA files: {exportResult.no_data_file_count ?? 0} · Accepted LOW_DATA files: {exportResult.low_data_file_count ?? 0}</p>}
-                      <p>{exportResult.collection_status === 'INCOMPLETE'
-                        ? 'Collection incomplete'
-                        : exportResult.collection_status === 'COMPLETE_WITH_WARNINGS'
-                          ? 'Collection completed with warnings'
-                          : exportResult.collection_status === 'COMPLETE'
-                            ? 'Collection complete'
-                            : 'Collection status unavailable for this export'}</p>
-                      <p>Export destination: <code>{exportResult.export_directory}</code></p>
-                    </div>
-                  )}
-              </section>
-            )}
+          {!selectedTask && view === 'RUNS' && activeRunState !== null && renderRunDetail()}
 
           {!selectedTask
             && view === 'RUNS'
             && activeRunState === null
             && (
-              <section
-                className="rr-panel"
-              >
-                <span
-                  className="rr-kicker"
-                >
-                  RUN HISTORY
-                </span>
-
-                <h1>
-                  Runs
-                </h1>
-
-                {runHistory.length === 0
-                  ? (
-                    <p>
-                      No persisted Runs yet.
-                    </p>
-                  )
-                  : (
-                    <div className="rr-operational-list">
-                      {runHistory.map(
-                        (run) => (
-                          <article
-                            key={run.run_id}
-                          >
+              <section className="rr-panel" data-testid="history">
+                <span className="rr-kicker">HISTORY</span>
+                <h1>History</h1>
+                <p>Every Run, grouped by the collection that started it. Open a Run to see its results and export.</p>
+                {runHistory.length === 0 ? (
+                  <p>No persisted Runs yet.</p>
+                ) : (
+                  historyGroups.map((group) => (
+                    <section key={group.key || 'unlinked'} className="rr-history-group" data-testid="history-group">
+                      <h2>{group.label} <small>{group.runs.length} Runs</small></h2>
+                      <div className="rr-operational-list">
+                        {group.runs.map((run) => (
+                          <article key={run.run_id}>
                             <button
                               type="button"
                               className="rr-run-history-action"
-                              disabled={
-                                busy
-                              }
-                              onClick={
-                                () =>
-                                  void openHistoryRun(
-                                    run.run_id,
-                                  )
-                              }
+                              disabled={busy}
+                              onClick={() => void openHistoryRun(run.run_id)}
                             >
                               <strong>{getRunDisplayName(run)}</strong>
                               <span>{formatStatus(run.run_status)}</span>
                               <small>{run.run_id}</small>
                             </button>
-
-                            <p>
-                              Created: {formatTimestamp(run.created_at)}
-                            </p>
-
-                            <p>
-                              Sources: {run.selected_sources.join(', ')}
-                            </p>
+                            <p>Created: {formatTimestamp(run.created_at)}</p>
+                            <p>Sources: {run.selected_sources.join(', ')}</p>
                           </article>
-                        ),
-                      )}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    </section>
+                  ))
+                )}
               </section>
             )}
 
@@ -6560,208 +6945,510 @@ export function DesktopMultiSourceView() {
             'PRESETS'
             && (
               <>
-                <div
-                  className="rr-page-head"
-                >
+                <div className="rr-page-head">
                   <div>
-                    <span
-                      className="rr-kicker"
-                    >
-                      REUSABLE CONFIGURATION
-                    </span>
-
-                    <h1>
-                      Presets
-                    </h1>
+                    <span className="rr-kicker">COLLECTIONS</span>
+                    <h1>Collections</h1>
+                    <p>Configure a collection's datasets, review it, run it, then export from its Results tab.</p>
+                  </div>
+                  <div className="rr-readiness-strip" data-testid="readiness-strip">
+                    <button type="button" onClick={() => navigateTo('TASKS')}>
+                      <strong>{dashboardReadyCount}</strong> ready
+                    </button>
+                    <button type="button" onClick={() => navigateTo('WORKSPACE')}>
+                      <strong>{dashboardConnectionCount}</strong> need connection
+                    </button>
+                    <button type="button" onClick={() => navigateTo('TASKS')}>
+                      <strong>{dashboardImportCount}</strong> need import
+                    </button>
+                    <button type="button" onClick={() => navigateTo('TASKS')}>
+                      <strong>{dashboardAttentionCount}</strong> need attention
+                    </button>
                   </div>
                 </div>
 
-                <div className="rr-two-column">
-                  <section
-                    className="rr-panel"
-                  >
-                    <span
-                      className="rr-kicker"
+                <div className="rr-collections-layout">
+                <aside className="rr-collection-list" data-testid="collection-strip">
+                  <div className="rr-collection-list-head">
+                    <input
+                      type="search"
+                      aria-label="Search collections"
+                      placeholder="Search collections"
+                      value={presetSearch}
+                      onChange={(event) => setPresetSearch(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="rr-btn rr-btn-primary"
+                      disabled={busy || !workspaceId}
+                      onClick={() => setPresetCreating(true)}
                     >
-                      SAVED PRESETS
-                    </span>
-
-                    <div
-                      className="rr-preset-list"
-                    >
-                      {presets.length
-                        === 0
-                        && (
-                          <p>
-                            No saved presets yet.
-                          </p>
-                        )}
-
-                      {presets.map(
-                        (
-                          preset,
-                        ) => (
-                          <div
-                            key={
-                              preset
-                                .preset_id
-                            }
-                          >
-                            <strong>
-                              {
-                                preset
-                                  .preset_name
-                              }
-                            </strong>
-
-                            <span>
-                              {Object.keys(
-                                getReusableSources(preset.reusable_configuration),
-                              ).length}
-                              {' tasks'}
-                            </span>
-
+                      New collection
+                    </button>
+                  </div>
+                  <ul className="rr-collection-rows">
+                    {presets
+                      .filter((preset) => preset.preset_name.toLowerCase().includes(presetSearch.trim().toLowerCase()))
+                      .map((preset) => {
+                        const readiness = presetSavedReadiness(preset);
+                        const last = lastRunFor(preset.preset_id);
+                        const selected = !presetCreating && preset.preset_id === presetId;
+                        const ready = readiness.included > 0 && readiness.blockers === 0;
+                        return (
+                          <li key={preset.preset_id}>
                             <button
                               type="button"
+                              className={`rr-collection-row${selected ? ' is-selected' : ''}`}
+                              aria-current={selected ? 'true' : undefined}
                               disabled={busy}
-                              onClick={() => setPresetId(preset.preset_id)}
+                              onClick={() => {
+                                setPresetCreating(false);
+                                setPresetTab('CONFIGURE');
+                                setPresetCatalogOpen(false);
+                                setPresetId(preset.preset_id);
+                              }}
                             >
-                              Open
+                              <strong>{preset.preset_name}</strong>
+                              <span>
+                                {readiness.included} {readiness.included === 1 ? 'dataset' : 'datasets'}
+                                {' · '}
+                                <span className={`rr-status rr-status-${ready ? 'ready' : 'attention'}`}>
+                                  {readiness.included === 0 ? 'Needs datasets'
+                                    : ready ? 'Ready' : `${readiness.blockers} need attention`}
+                                </span>
+                              </span>
+                              <small>
+                                {last === null
+                                  ? 'No Runs yet'
+                                  : `Last Run ${formatStatus(last.run_status)} · ${formatTimestamp(last.created_at)}`}
+                              </small>
                             </button>
+                          </li>
+                        );
+                      })}
+                  </ul>
+                  {presets.length === 0 && (
+                    <p className="rr-collection-empty">No collections yet. Create one to choose its datasets.</p>
+                  )}
+                  {presets.length > 0
+                    && presets.every((preset) => !preset.preset_name.toLowerCase().includes(presetSearch.trim().toLowerCase())) && (
+                    <p className="rr-collection-empty">No collection matches “{presetSearch}”.</p>
+                  )}
+                  {(!blogFinalizePreset || blogFinalizeNeedsRepair) && (
+                    <button
+                      type="button"
+                      className="rr-btn rr-btn-ghost"
+                      disabled={busy || !workspaceId}
+                      onClick={() => void createBlogSixPlusOnePreset()}
+                    >
+                      {blogFinalizePreset ? 'Complete Blog 6+1 GA4 mapping' : 'Create Blog 6+1 - Manual Review'}
+                    </button>
+                  )}
+                </aside>
 
-                            <button
-                              type="button"
-                              disabled={
-                                busy
-                              }
-                              onClick={
-                                () =>
-                                  void deletePreset(
-                                    preset,
-                                  )
-                              }
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        ),
+                {presetCreating || presets.length === 0 ? (
+                  <section className="rr-panel rr-workspace-main rr-new-preset" data-testid="new-preset">
+                    <div className="rr-workspace-actions">
+                      <button
+                        type="button"
+                        className="rr-primary-action"
+                        disabled={busy || !workspaceId || !newPresetName.trim() || newPresetTaskIds.length === 0}
+                        onClick={() => void createPreset()}
+                      >
+                        Create Preset
+                      </button>
+                      {presets.length > 0 && (
+                        <button type="button" className="rr-secondary-action" onClick={() => setPresetCreating(false)}>
+                          Cancel
+                        </button>
                       )}
                     </div>
+                    <label className="rr-field">
+                      <span>Collection name</span>
+                      <input
+                        aria-label="New preset name"
+                        value={newPresetName}
+                        onChange={(event) => setNewPresetName(event.target.value)}
+                      />
+                    </label>
+                    <div className="rr-starters" role="group" aria-label="Suggested collections">
+                      <span className="rr-ws-label">Start from a suggestion</span>
+                      <div className="rr-starter-list">
+                        {COLLECTION_STARTERS.map((starter) => (
+                          <button key={starter.id} type="button" className="rr-starter" disabled={busy}
+                            aria-pressed={starter.task_ids.length === newPresetTaskIds.length
+                              && starter.task_ids.every((taskId) => newPresetTaskIds.includes(taskId))}
+                            onClick={() => {
+                              setNewPresetTaskIds(starter.task_ids.filter((taskId) => findDesktopTask(taskId) !== undefined));
+                              if (!newPresetName.trim()) setNewPresetName(starter.name);
+                            }}>
+                            <strong>{starter.name}</strong>
+                            <small>{starter.description}</small>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="rr-workspace-summary">
+                      {newPresetTaskIds.length} datasets selected. Choose a suggestion or pick datasets below.
+                    </p>
+                    <PresetDatasetPicker
+                      tasks={presetCollectionTasks}
+                      isSelected={(task) => newPresetTaskIds.includes(task.task_id)}
+                      onToggle={(task, checked) => toggleNewPresetTask(task, checked)}
+                      disabled={busy}
+                    />
                   </section>
+                ) : selectedPreset === null ? (
+                  <p>Choose a collection above.</p>
+                ) : (
+                  <section className="rr-panel rr-workspace-main rr-ws" data-testid="preset-editor">
+                    <header className="rr-ws-header">
+                      <div className="rr-ws-title">
+                        <span className="rr-kicker">COLLECTION</span>
+                        <label className="rr-ws-name">
+                          <span className="rr-ws-label">Collection name</span>
+                          <input
+                            aria-label="Edit preset name"
+                            value={presetEditorName}
+                            onChange={(event) => {
+                              setPresetEditorName(event.target.value);
+                              setPresetEditorDirty(true);
+                              setPresetReview(null);
+                            }}
+                          />
+                        </label>
+                        <p className="rr-ws-readiness" data-testid="collection-readiness">
+                          <span className={`rr-status rr-status-${presetCollectionState === 'ready' ? 'ready' : 'attention'}`}>
+                            Collection {presetCollectionState}
+                          </span>
+                          <span>{presetIncludedCount} {presetIncludedCount === 1 ? 'dataset' : 'datasets'} included</span>
+                          <span>
+                            {presetLastRun === null
+                              ? 'No Runs yet'
+                              : `Last Run ${formatStatus(presetLastRun.run_status)} · ${formatTimestamp(presetLastRun.created_at)}`}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="rr-ws-actions">
+                        <button
+                          type="button"
+                          className="rr-primary-action"
+                          disabled={busy || !presetEditorDirty || !presetEditorName.trim() || !presetKwpValid || !presetSerpApiValid}
+                          onClick={() => void updatePreset()}
+                        >
+                          Save Changes
+                        </button>
+                        <button
+                          type="button"
+                          className="rr-secondary-action"
+                          disabled={busy || !presetKwpValid || !presetSerpApiValid}
+                          onClick={() => void duplicatePreset()}
+                        >
+                          Duplicate
+                        </button>
+                        <button
+                          type="button"
+                          className="rr-secondary-action"
+                          disabled={busy || presetEditorDirty || presetTaskBlockers.length > 0}
+                          onClick={() => void reviewPreset()}
+                        >
+                          Review Preset
+                        </button>
+                        {presetReview?.review.can_start === true && presetReview.review.reviewed_draft !== null ? (
+                          <button
+                            type="button"
+                            className="rr-primary-action"
+                            disabled={busy}
+                            onClick={() => void startReviewedPreset()}
+                          >
+                            Start Preset Run
+                          </button>
+                        ) : (
+                          <span className="rr-ws-run-hint">{presetRunHint}</span>
+                        )}
+                        {selectedPreset !== null && (
+                          <button
+                            type="button"
+                            className="rr-btn rr-btn-danger rr-action-end"
+                            disabled={busy}
+                            onClick={() => void deletePreset(selectedPreset)}
+                          >
+                            Delete collection
+                          </button>
+                        )}
+                        {presetEditorDirty && <span className="rr-field-error">Unsaved preset changes.</span>}
+                      </div>
+                    </header>
+                    {presetTaskBlockers.length > 0 && (
+                      <div className="rr-ws-blockers">
+                        <ul className="rr-field-error" data-testid="preset-blockers">
+                          {presetTaskBlockers.map((entry) => <li key={entry}>{entry}</li>)}
+                        </ul>
+                        <button type="button" className="rr-secondary-action" onClick={() => setSourcesDrawerOpen(true)}>
+                          Open Sources
+                        </button>
+                      </div>
+                    )}
+                          {presetReview && (
+                            <div className="rr-preset-review" data-testid="preset-review">
+                              <strong>
+                                {presetReview.review.included_sources.length}
+                                {' sources · '}
+                                {presetReview.review.job_count}
+                                {' jobs'}
+                              </strong>
+                              <ReviewedAcceptedImports review={presetReview.review} />
+                              {presetReview.review.reviewed_draft !== null
+                                && presetReview.review.included_sources.some(id => id.startsWith('google-search-console-')) && (
+                                <>
+                                  <p>Reference date: {presetReview.review.reviewed_draft.reference_date}</p>
+                                  {getPresetReviewedScopes(presetReview.review)
+                                    .filter(scope => scope.sourceId.startsWith('google-search-console-'))
+                                    .map(scope => (
+                                      <div key={scope.sourceId}>
+                                        <strong>{scope.sourceName}</strong>
+                                        {scope.details.map(detail => <p key={detail}>{detail}</p>)}
+                                      </div>
+                                    ))}
+                                </>
+                              )}
+                              {presetReview.review.source_cards
+                                .filter((card) => card.included)
+                                .map((card) => (
+                                  <p key={card.source_id}>
+                                    {card.source_name}: {formatStatus(card.readiness_status)}
+                                  </p>
+                                ))}
+                              {presetReview.review.blocking_sources.length > 0 && (
+                                <p className="rr-field-error">
+                                  Blocked: {presetReview.review.blocking_sources.join(', ')}
+                                </p>
+                              )}
 
-                  <section
-                    className="rr-panel"
-                    data-testid="preset-editor"
-                  >
-                    <span
-                      className="rr-kicker"
-                    >
-                      PRESET EDITOR
-                    </span>
+                              {Boolean(presetReview.review.planning_blocking_sources?.length) && (
+                                <p className="rr-field-error">
+                                  Planning blocked: {presetReview.review.planning_blocking_sources.join(', ')}
+                                </p>
+                              )}
+                              {presetReview.review.planning_blocking_reasons?.map((reason) => (
+                                <p className="rr-field-error" key={reason}>{reason}</p>
+                              ))}
+                            </div>
+                          )}
 
-                    {selectedPreset === null
-                      ? <p>Open a saved preset to inspect and edit it.</p>
-                      : (
-                        <>
-                          <label className="rr-field">
-                            <span>Preset name</span>
-                            <input
-                              aria-label="Edit preset name"
-                              value={presetEditorName}
-                              onChange={(event) => {
-                                setPresetEditorName(event.target.value);
-                                setPresetEditorDirty(true);
-                                setPresetReview(null);
-                              }}
-                            />
-                          </label>
+                    <div className="rr-tabs" role="tablist" aria-label="Collection sections">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={presetTab === 'CONFIGURE'}
+                        className={presetTab === 'CONFIGURE' ? 'is-active' : ''}
+                        onClick={() => setPresetTab('CONFIGURE')}
+                      >
+                        Configure
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={presetTab === 'RESULTS'}
+                        className={presetTab === 'RESULTS' ? 'is-active' : ''}
+                        onClick={() => setPresetTab('RESULTS')}
+                      >
+                        Results
+                      </button>
+                    </div>
 
-                          <div className="rr-preset-task-list">
-                            {DESKTOP_TASK_CATALOG
-                              .filter((task): task is CollectionDesktopTaskDefinition => (
-                                task.task_kind === 'COLLECTION'
-                              ))
-                              .map((task) => {
-                              const configuration = presetEditorSources[task.source_id];
-                              const configuredTaskId = typeof configuration === 'object'
-                                && configuration !== null
-                                && !Array.isArray(configuration)
-                                && typeof (configuration as JsonObject).task_id === 'string'
-                                ? (configuration as JsonObject).task_id
-                                : null;
-                              const checked = configuredTaskId === task.task_id;
-                              const available = checked
-                                || buildCurrentTaskSourceConfiguration(task) !== null;
 
-                              return (
-                                <label key={task.task_id}>
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    disabled={!available}
-                                    onChange={(event) => setPresetTaskIncluded(
-                                      task,
-                                      event.target.checked,
-                                    )}
-                                  />
-                                  <span>{task.task_name}</span>
-                                  <small>
-                                    Readiness: {formatStatus(
-                                      task.source_id === 'ikas-products'
-                                      && checked
-                                      && presetSelectedIkasFile !== null
-                                        ? 'READY'
-                                        : readinessBySource.get(task.source_id)
-                                          ?? 'NOT_YET_AVAILABLE',
-                                    )}
-                                  </small>
+                    {presetTab === 'CONFIGURE' ? (
+                      <>
+                        {(presetDateTasks.length > 0 || presetKeywordTasks.length > 0) && (
+                          <section className="rr-collection-inputs" data-testid="collection-inputs" aria-label="Collection inputs">
+                            <div className="rr-collection-inputs-head">
+                              <h3>Collection inputs</h3>
+                              <p>Enter once, apply to every dataset that uses it. Each dataset can still be adjusted below.</p>
+                            </div>
+                            {presetDateTasks.length > 0 && (
+                              <div className="rr-collection-inputs-row">
+                                <span className="rr-ws-label">Date range · {presetDateTasks.map((task) => task.task_name).join(', ')}</span>
+                                <label>
+                                  <span>Start date</span>
+                                  <input type="date" aria-label="Collection start date" value={collectionStart}
+                                    onChange={(event) => setCollectionStart(event.target.value)} />
                                 </label>
-                              );
-                            })}
+                                <label>
+                                  <span>End date</span>
+                                  <input type="date" aria-label="Collection end date" value={collectionEnd}
+                                    onChange={(event) => setCollectionEnd(event.target.value)} />
+                                </label>
+                                <div className="rr-quick-ranges">
+                                  {[7, 28, 90].map((days) => (
+                                    <button key={days} type="button" className="rr-link-action" onClick={() => {
+                                      const range = lastCompleteDays(days, new Date());
+                                      setCollectionStart(range.start);
+                                      setCollectionEnd(range.end);
+                                    }}>
+                                      Last {days} days
+                                    </button>
+                                  ))}
+                                </div>
+                                <button type="button" className="rr-secondary-action"
+                                  disabled={busy || !isValidPresetDateRange(collectionStart, collectionEnd)}
+                                  onClick={applyPresetCollectionDates}>
+                                  Apply dates to {datasetCount(presetDateTasks.length)}
+                                </button>
+                              </div>
+                            )}
+                            {presetKeywordTasks.length > 0 && (
+                              <div className="rr-collection-inputs-row">
+                                <span className="rr-ws-label">Keywords · {presetKeywordTasks.map((task) => task.task_name).join(', ')}</span>
+                                <BulkTermsInput label="Collection keywords" terms={collectionTerms}
+                                  onChange={setCollectionTerms} disabled={busy} />
+                                <button type="button" className="rr-secondary-action"
+                                  disabled={busy || collectionTerms.length === 0}
+                                  onClick={applyPresetCollectionKeywords}>
+                                  Apply keywords to {datasetCount(presetKeywordTasks.length)}
+                                </button>
+                              </div>
+                            )}
+                            {collectionInputsNote !== null && collectionInputsNote.preset_id === presetId && (
+                              <p className="rr-collection-inputs-note" role="status">{collectionInputsNote.text}</p>
+                            )}
+                          </section>
+                        )}
+                        <div className="rr-dataset-workspace">
+                          <div className="rr-dataset-list" data-testid="dataset-list">
+                            <div className="rr-ws-list-head">
+                              <p className="rr-workspace-summary" data-testid="preset-dataset-summary">
+                                {presetIncludedTasks.length} of {presetCollectionTasks.length} datasets selected
+                                {' · '}
+                                {presetTaskBlockers.length === 0
+                                  ? 'all selected datasets ready'
+                                  : `${presetTaskBlockers.length} need attention`}
+                              </p>
+                              {presetIncludedCount > 0 && (
+                                <button
+                                  type="button"
+                                  className="rr-secondary-action"
+                                  aria-expanded={presetCatalogVisible}
+                                  onClick={() => setPresetCatalogOpen(!presetCatalogOpen)}
+                                >
+                                  {presetCatalogVisible ? 'Done' : 'Add or remove datasets'}
+                                </button>
+                              )}
+                            </div>
+                            {presetCatalogVisible ? (
+                              <>
+                                <PresetDatasetPicker
+                                  tasks={presetCollectionTasks}
+                                  isSelected={(task) => isPresetTaskChecked(presetEditorSources, task)}
+                                  onToggle={(task, checked) => {
+                                    setPresetTaskIncluded(task, checked);
+                                    if (checked) setPresetFocusedTaskId(task.task_id);
+                                  }}
+                                  activeTaskId={presetActiveTask?.task_id ?? null}
+                                  onConfigure={(task) => setPresetFocusedTaskId(task.task_id)}
+                                  statusFor={presetTaskStatus}
+                                  disabled={busy}
+                                />
+                                {presetSavedSources.map(({ sourceId, configuration }) => renderSavedSourceRow(sourceId, configuration))}
+                              </>
+                            ) : (
+                              <div className="rr-ws-included" data-testid="included-datasets">
+                                {presetIncludedTasks.map((task) => {
+                                  const active = presetActiveTask?.task_id === task.task_id;
+                                  return (
+                                    <div key={task.task_id} className={`rr-ws-included-row${active ? ' is-active' : ''}`}>
+                                      <button
+                                        type="button"
+                                        className="rr-ws-included-select"
+                                        aria-pressed={active}
+                                        aria-label={`Configure ${task.task_name}`}
+                                        onClick={() => setPresetFocusedTaskId(task.task_id)}
+                                      >
+                                        <span>{task.task_name}</span>
+                                        {presetTaskStatus(task)}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rr-link-action"
+                                        aria-label={`Remove ${task.task_name}`}
+                                        disabled={busy}
+                                        onClick={() => setPresetTaskIncluded(task, false)}
+                                      >
+                                        Remove
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                                {presetIncludedSaved.map(({ sourceId, configuration }) => renderSavedSourceRow(sourceId, configuration))}
+                              </div>
+                            )}
                           </div>
-
-                          {presetKwpEnabled && (
+                          <div className="rr-dataset-config" data-testid="dataset-config">
+                            {presetActiveTask === null ? (
+                              <p>Select a dataset to configure it.</p>
+                            ) : (
+                              <>
+                                <h2>{presetActiveTask.task_name}</h2>
+                                {presetActiveBlocker !== null && (
+                                  <p className="rr-blocker" data-testid="dataset-blocker">
+                                    <span>{presetActiveBlocker}</span>
+                                    {/Connect|connection/u.test(presetActiveBlocker) && (
+                                      <button type="button" className="rr-btn rr-btn-secondary" onClick={() => setSourcesDrawerOpen(true)}>
+                                        Open Sources
+                                      </button>
+                                    )}
+                                  </p>
+                                )}
+                                {presetActiveTask.source_id === 'current-orders-csv' && (
+                          renderOrdersImportSelect(presetOrdersImportId, (artifactId) => {
+                            setSelectedOrdersImport(artifactId); setSelectedOrdersFile(null);
+                            const configuration = getReusableSources(presetEditorConfiguration)['current-orders-csv'];
+                            if (artifactId && typeof configuration === 'object' && configuration !== null && !Array.isArray(configuration) && configuration.included === true) {
+                              setPresetEditorConfiguration({ ...presetEditorConfiguration, sources: { ...getReusableSources(presetEditorConfiguration), 'current-orders-csv': { included: true, task_id: 'current-orders-csv-import', accepted_import_artifact_id: artifactId } } });
+                              setPresetEditorDirty(true); setPresetReview(null);
+                            }
+                          })
+                                )}
+                                {renderPresetTaskFields(presetActiveTask, presetActiveConfig)}
+                          {presetKwpEnabled && presetActiveTask?.source_id === 'google-keyword-planner' && (
                             <div
                               className="rr-file-input"
                               data-testid="preset-keyword-planner-input"
                             >
-                              <p>Define explicit Keyword Planner groups for this Saved Preset.</p>
-                              {presetKwpGroups.map((group, index) => (
+                              <p>Enter keywords for Keyword Planner. Add groups only when you need separate Jobs.</p>
+                              {(presetKwpGroups.length > 0 ? presetKwpGroups : [{ group_id: 'keywords', group_name: 'Keywords', keywords: [] }] as JsonObject[]).map((group, index, shown) => (
                                 <fieldset key={index}>
                                   <legend>Keyword group {index + 1}</legend>
-                                  {(['group_id', 'group_name', 'keywords'] as const).map((field) => {
-                                    const value = group[field];
-                                    return (
-                                      <label key={field}>
-                                        <span>{field === 'group_id' ? 'Group ID'
-                                          : field === 'group_name' ? 'Group name' : 'Keywords'}</span>
-                                        <input
-                                          aria-label={`Preset keyword group ${index + 1} ${field}`}
-                                          value={field === 'keywords'
-                                            ? Array.isArray(value) ? value.join(', ') : ''
-                                            : typeof value === 'string' ? value : ''}
-                                          onChange={(event) => setPresetKwpGroups(
-                                            presetKwpGroups.map((row, i) => i === index
-                                              ? {
-                                                  ...row,
-                                                  [field]: field === 'keywords'
-                                                    ? event.target.value.split(',')
-                                                    : event.target.value,
-                                                }
-                                              : row),
-                                          )}
-                                        />
-                                      </label>
-                                    );
-                                  })}
-                                  <button
-                                    type="button"
-                                    onClick={() => setPresetKwpGroups(
-                                      presetKwpGroups.filter((_, i) => i !== index),
-                                    )}
-                                  >
-                                    Remove keyword group {index + 1}
-                                  </button>
+                                  {(['group_id', 'group_name'] as const).map((field) => (
+                                    <label key={field}>
+                                      <span>{field === 'group_id' ? 'Group ID' : 'Group name'}</span>
+                                      <input
+                                        aria-label={`Preset keyword group ${index + 1} ${field}`}
+                                        value={typeof group[field] === 'string' ? String(group[field]) : ''}
+                                        onChange={(event) => setPresetKwpGroups(
+                                          shown.map((row, i) => i === index ? { ...row, [field]: event.target.value } : row),
+                                        )}
+                                      />
+                                    </label>
+                                  ))}
+                                  <BulkTermsInput
+                                    label={`Preset keyword group ${index + 1} keywords`}
+                                    terms={Array.isArray(group.keywords) ? group.keywords.map(String) : []}
+                                    onChange={(terms) => setPresetKwpGroups(presetKwpGroups.length === 0
+                                      ? toKeywordPlannerGroups(terms, [])
+                                      : presetKwpGroups.map((row, i) => i === index ? { ...row, keywords: terms } : row))}
+                                    disabled={busy}
+                                  />
+                                  {presetKwpGroups.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPresetKwpGroups(
+                                        presetKwpGroups.filter((_, i) => i !== index),
+                                      )}
+                                    >
+                                      Remove keyword group {index + 1}
+                                    </button>
+                                  )}
                                 </fieldset>
                               ))}
                               {!presetKwpValid && (
@@ -6773,14 +7460,14 @@ export function DesktopMultiSourceView() {
                                 type="button"
                                 onClick={() => setPresetKwpGroups([
                                   ...presetKwpGroups,
-                                  { group_id: '', group_name: '', keywords: [] },
+                                  { group_id: `group-${presetKwpGroups.length + 1}`, group_name: `Group ${presetKwpGroups.length + 1}`, keywords: [] },
                                 ])}
                               >
                                 Add keyword group
                               </button>
                             </div>
                           )}
-                          {presetSitemapEnabled && (
+                          {presetSitemapEnabled && presetActiveTask?.source_id === 'bitkimark-sitemap' && (
                             <div className="rr-file-input" data-testid="preset-bitkimark-sitemap-input">
                               <p>Select explicit verified sitemap URLs. Select the root first.</p>
                               {BITKIMARK_VERIFIED_SITEMAP_URLS.map((url, index) => (
@@ -6809,75 +7496,43 @@ export function DesktopMultiSourceView() {
                               <p>{presetSitemapUrls.length} sitemap URLs selected.</p>
                             </div>
                           )}
-                          {presetSerpApiEnabled && (
+                          {presetSerpApiEnabled && presetActiveTask?.source_id === 'serpapi' && (
                             <div className="rr-file-input" data-testid="preset-serpapi-input">
-                              <p>Define explicit SerpApi query IDs and search text for this Preset.</p>
-                              {presetSerpApiQueries.map((row, index) => (
-                                <fieldset key={index}>
-                                  <legend>SERP query {index + 1}</legend>
-                                  <label>
-                                    <span>Query ID</span>
-                                    <input
-                                      aria-label={`Preset SERP query ${index + 1} ID`}
-                                      value={presetSerpApiDrafts[index].job_key}
-                                      onChange={(event) => updatePresetSerpApiQueries(
-                                        presetSerpApiQueries.map((item, i) => i === index
-                                          ? { ...item, job_key: event.target.value }
-                                          : item),
-                                      )}
-                                    />
-                                  </label>
-                                  <label>
-                                    <span>Query text</span>
-                                    <input
-                                      aria-label={`Preset SERP query ${index + 1} text`}
-                                      value={presetSerpApiDrafts[index].query}
-                                      onChange={(event) => updatePresetSerpApiQueries(
-                                        presetSerpApiQueries.map((item, i) => i === index
-                                          ? { ...item, query: event.target.value }
-                                          : item),
-                                      )}
-                                    />
-                                  </label>
-                                  <button
-                                    type="button"
-                                    className="rr-secondary-action"
-                                    onClick={() => updatePresetSerpApiQueries(
-                                      presetSerpApiQueries.filter((_, i) => i !== index),
-                                    )}
-                                  >
-                                    Remove SERP query {index + 1}
-                                  </button>
-                                </fieldset>
-                              ))}
+                              <p>Enter the SERP queries for this collection. Each query becomes one SERP snapshot Job.</p>
+                              <BulkTermsInput
+                                label="Preset SERP queries"
+                                noun="query"
+                                terms={presetSerpApiDrafts.map((row) => row.query).filter((query) => query.trim().length > 0)}
+                                onChange={(terms) => updatePresetSerpApiQueries(toSerpApiQueries(terms, presetSerpApiQueries,
+                                  { withQueryId: (presetSerpApiSource as JsonObject).contract_version === 2 }))}
+                                disabled={busy}
+                              />
                               {!presetSerpApiValid && (
-                                <p className="rr-field-error">
-                                  Each SERP query requires a unique valid ID and search text.
-                                </p>
+                                <p className="rr-field-error">Each SERP query must be 512 characters or fewer.</p>
                               )}
-                              <button
-                                type="button"
-                                className="rr-secondary-action"
-                                onClick={() => updatePresetSerpApiQueries([
-                                  ...presetSerpApiQueries,
-                                  { job_key: '', query: '' },
-                                ])}
-                              >
-                                Add SERP query
-                              </button>
+                              {presetSerpApiDrafts.length > 0 && (
+                                <details className="rr-ws-details">
+                                  <summary>Query IDs</summary>
+                                  <ul>{presetSerpApiDrafts.map((row) => <li key={row.job_key}><code>{row.job_key}</code> · {row.query}</li>)}</ul>
+                                </details>
+                              )}
                             </div>
                           )}
-                          {presetIncludesIkasProducts && (
+                          {presetIncludesIkasProducts && presetActiveTask?.source_id === 'ikas-products' && (
                             <div
                               className="rr-file-input"
                               data-testid="preset-ikas-file-input"
                             >
                               <p>
-                                Select the current Products XLSX for this Run. The file is not saved in the preset.
+                                Select Products XLSX and Save Changes to import and save this preset's product data.
                               </p>
                               <p>
-                                Previous completed İkas Runs remain separate evidence. They do not supply the Products XLSX input for this Run; select a file and Review before Start.
+                                Reviews and Runs reuse the saved accepted data. Change or Remove, then Save Changes, to update this selection.
                               </p>
+                              {presetSavedIkasSnapshot && <p data-testid="preset-ikas-saved-ready">
+                                {presetSavedIkasSnapshot.filename} — READY — {ikasImportAgeDays(presetSavedIkasSnapshot.imported_at)} gün önce yüklendi
+                                {' · '}{new Date(presetSavedIkasSnapshot.imported_at).toLocaleString()}
+                              </p>}
 
                               <div className="rr-input-actions">
                                 <button
@@ -6885,21 +7540,27 @@ export function DesktopMultiSourceView() {
                                   className="rr-secondary-action"
                                   onClick={() => void selectPresetIkasProductsFile()}
                                 >
-                                  {presetSelectedIkasFile === null
-                                    ? 'Select Products XLSX for Preset'
-                                    : 'Replace Products XLSX for Preset'}
+                                  {presetSelectedIkasFile !== null || presetSavedIkasSnapshot !== null
+                                    ? 'Change' : 'Select Products XLSX for Preset'}
                                 </button>
 
-                                {presetSelectedIkasFile && (
+                                {(presetSelectedIkasFile || presetSavedIkasSnapshot) && (
                                   <button
                                     type="button"
                                     className="rr-secondary-action"
                                     onClick={() => {
                                       setPresetSelectedIkasFile(null);
+    setSelectedOrdersFile(null);
+                                      setPresetEditorConfiguration(current => ({ ...current, sources: {
+                                        ...getReusableSources(current), 'ikas-products': {
+                                          ...getReusableSources(current)['ikas-products'] as JsonObject, file_path: null, saved_snapshot: null,
+                                        },
+                                      } }));
+                                      setPresetEditorDirty(true);
                                       setPresetReview(null);
                                     }}
                                   >
-                                    Remove Products XLSX for Preset
+                                    Remove
                                   </button>
                                 )}
                               </div>
@@ -6923,168 +7584,86 @@ export function DesktopMultiSourceView() {
                               )}
                             </div>
                           )}
-
-                          {presetEditorDirty && (
-                            <p className="rr-field-error">Unsaved preset changes.</p>
-                          )}
-
-                          <div className="rr-input-actions">
-                            <button
-                              type="button"
-                              className="rr-primary-action"
-                              disabled={busy || !presetEditorDirty || !presetEditorName.trim() || !presetKwpValid || !presetSerpApiValid}
-                              onClick={() => void updatePreset()}
-                            >
-                              Save Changes
-                            </button>
-                            <button
-                              type="button"
-                              className="rr-secondary-action"
-                              disabled={busy || !presetKwpValid || !presetSerpApiValid}
-                              onClick={() => void duplicatePreset()}
-                            >
-                              Duplicate
-                            </button>
-                            <button
-                              type="button"
-                              className="rr-secondary-action"
-                              disabled={busy || presetEditorDirty}
-                              onClick={() => void reviewPreset()}
-                            >
-                              Review Preset
-                            </button>
+                              </>
+                            )}
                           </div>
-
-                          {presetReview && (
-                            <div className="rr-preset-review" data-testid="preset-review">
-                              <strong>
-                                {presetReview.review.included_sources.length}
-                                {' sources · '}
-                                {presetReview.review.job_count}
-                                {' jobs'}
-                              </strong>
-                              {presetReview.review.source_cards
-                                .filter((card) => card.included)
-                                .map((card) => (
-                                  <p key={card.source_id}>
-                                    {card.source_name}: {formatStatus(card.readiness_status)}
-                                  </p>
-                                ))}
-                              {presetReview.review.blocking_sources.length > 0 && (
-                                <p className="rr-field-error">
-                                  Blocked: {presetReview.review.blocking_sources.join(', ')}
-                                </p>
-                              )}
-
-                              {Boolean(presetReview.review.planning_blocking_sources?.length) && (
-                                <p className="rr-field-error">
-                                  Planning blocked: {presetReview.review.planning_blocking_sources.join(', ')}
-                                </p>
-                              )}
-                              {presetReview.review.planning_blocking_reasons?.map((reason) => (
-                                <p className="rr-field-error" key={reason}>{reason}</p>
-                              ))}
-                              <button
-                                type="button"
-                                className="rr-primary-action"
-                                disabled={
-                                  busy
-                                  || !presetReview.review.can_start
-                                  || presetReview.review.reviewed_draft === null
-                                }
-                                onClick={() => void startReviewedPreset()}
-                              >
-                                Start Preset Run
+                        </div>
+                          <details className="rr-ws-details"><summary>Configuration details</summary>
+                          <dl className="rr-preset-model" data-testid="preset-config-model">
+                            <dt>Persistent configuration</dt>
+                            <dd>{Object.values(presetEditorSources).filter((value) => typeof value === 'object' && value !== null
+                              && !Array.isArray(value) && (value as JsonObject).included === true).length} saved sources · stored only by Save Changes</dd>
+                            <dt>Temporary overrides</dt>
+                            <dd>{presetSelectedIkasFile !== null
+                              ? `Products file ${presetSelectedIkasFile.file_path} for the next Review only (not saved)`
+                              : 'None'}</dd>
+                            <dt>Execution-time parameters</dt>
+                            <dd>{presetReview?.review.reviewed_draft
+                              ? `Reference date ${presetReview.review.reviewed_draft.reference_date} · reviewed ${presetReview.review.reviewed_draft.resolved_at}`
+                              : 'Computed at Review; Start recomputes and compares them before reserving Jobs'}</dd>
+                            <dt>Revalidated dependencies</dt>
+                            <dd>{workspaceConnections.length > 0
+                              ? workspaceConnections.map((connection) => `${connection.source_id}${connection.customer_id ? ` ${connection.customer_id}` : ''}${connection.site_url ? ` ${connection.site_url}` : ''}`).join(' · ')
+                              : 'No Workspace connections'} · accepted imports and advertiser day re-checked at Start</dd>
+                          </dl></details>
+                      </>
+                    ) : (
+                      <div className="rr-collection-runs" data-testid="collection-runs">
+                        {activeRunState !== null && collectionIdOfRun(activeRunState.run) === presetId ? (
+                          renderRunDetail(true)
+                        ) : presetLastRun === null ? (
+                          <p className="rr-ws-empty">
+                            No Runs yet. Review the collection, then Start Preset Run. Results and export appear here.
+                          </p>
+                        ) : (
+                          <>
+                            <div className="rr-ws-latest">
+                              <span className="rr-kicker">LATEST RUN</span>
+                              <strong>{formatStatus(presetLastRun.run_status)}</strong>
+                              <span>{formatTimestamp(presetLastRun.created_at)}</span>
+                              <button type="button" className="rr-primary-action" onClick={() => void openHistoryRun(presetLastRun.run_id)}>
+                                Open results and export
                               </button>
                             </div>
-                          )}
-                        </>
-                      )}
+                            {presetCollectionRuns.length > 1 && (
+                              <>
+                                <h3>Previous Runs</h3>
+                                <ul className="rr-collection-run-list">
+                                  {presetCollectionRuns.slice(1).map((run) => (
+                                    <li key={run.run_id}>
+                                      <button type="button" className="rr-secondary-action" onClick={() => void openHistoryRun(run.run_id)}>
+                                        {formatStatus(run.run_status)} · {formatTimestamp(run.created_at)}
+                                      </button>
+                                      <code>{run.run_id}</code>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </>
+                            )}
+                            <button type="button" className="rr-link-action" onClick={() => navigateTo('RUNS')}>
+                              Open History (all Runs)
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </section>
-                </div>
-
-                <section
-                  className="rr-panel rr-new-preset"
-                  data-testid="new-preset"
-                >
-                  <span className="rr-kicker">
-                    NEW PRESET
-                  </span>
-
-                    <label
-                      className="rr-field"
-                    >
-                      <span>
-                        Preset name
-                      </span>
-
-                      <input
-                        aria-label="New preset name"
-                        value={
-                          newPresetName
-                        }
-                        onChange={
-                          (event) =>
-                            setNewPresetName(
-                              event
-                                .target
-                                .value,
-                            )
-                        }
-                      />
-                    </label>
-
-                    <div className="rr-preset-task-list">
-                      {DESKTOP_TASK_CATALOG
-                        .filter((task): task is CollectionDesktopTaskDefinition => (
-                          task.task_kind === 'COLLECTION'
-                        ))
-                        .map((task) => {
-                        const available = buildCurrentTaskSourceConfiguration(task) !== null;
-                        return (
-                          <label key={task.task_id}>
-                            <input
-                              type="checkbox"
-                              checked={newPresetTaskIds.includes(task.task_id)}
-                              disabled={!available}
-                              onChange={(event) => toggleNewPresetTask(
-                                task,
-                                event.target.checked,
-                              )}
-                            />
-                            <span>{task.task_name}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={
-                        busy
-                        || !workspaceId
-                        || !newPresetName
-                          .trim()
-                        || newPresetTaskIds.length === 0
-                      }
-                      onClick={
-                        () =>
-                          void createPreset()
-                      }
-                    >
-                      Create Preset
-                    </button>
-                  </section>
+                )}
+              </div>
               </>
             )}
 
           {!selectedTask
-            && view ===
-            'WORKSPACE'
+            && (view === 'WORKSPACE' || sourcesDrawerOpen && view === 'PRESETS')
             && (
               <section
-                className="rr-panel"
+                className={view === 'WORKSPACE' ? 'rr-panel' : 'rr-panel rr-drawer'}
               >
+                {view !== 'WORKSPACE' && (
+                  <button type="button" className="rr-btn rr-btn-secondary rr-drawer-close" onClick={() => setSourcesDrawerOpen(false)}>
+                    Close Sources
+                  </button>
+                )}
                 <span
                   className="rr-kicker"
                 >

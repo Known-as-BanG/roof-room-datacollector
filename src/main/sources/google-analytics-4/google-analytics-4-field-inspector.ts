@@ -1,4 +1,6 @@
-import { normalizeGoogleAnalytics4Rows } from './google-analytics-4-parser';
+import type { GoogleAnalytics4ContentPerformanceRow } from '../../../shared/google-analytics-4';
+import { isGoogleAnalytics4BatchedContentBundle } from '../../../shared/google-analytics-4';
+import { normalizeGoogleAnalytics4Rows, type GoogleAnalytics4NormalizedResult } from './google-analytics-4-parser';
 import { requireJobContext, requireRawBundle } from './google-analytics-4-validator';
 
 export class GoogleAnalytics4EvidenceError extends Error {
@@ -60,7 +62,7 @@ export const inspectGoogleAnalytics4ContentFields = (bytes: Uint8Array, requeste
   const { bundle, row_count } = requireRawBundle(body, context);
   const pages = bundle.pages.map((page) => JSON.parse(page.raw_body_text) as {
     dimensionHeaders: Array<{ name: string }>; metricHeaders: Array<{ name: string }>; metadata?: unknown;
-    rows: Array<{ dimensionValues: Array<Record<string, unknown>>; metricValues: Array<Record<string, unknown>> }>;
+    rows?: Array<{ dimensionValues: Array<Record<string, unknown>>; metricValues: Array<Record<string, unknown>> }>;
   });
   let timeZone: string | undefined;
   for (const response of pages) {
@@ -81,7 +83,8 @@ export const inspectGoogleAnalytics4ContentFields = (bytes: Uint8Array, requeste
     time_zone: timeZone, time_zone_origin: 'PROVIDER_RESPONSE_METADATA' as const,
     ...getGoogleAnalytics4ContentWindow(reference_at, timeZone),
   } : undefined;
-  const normalized = normalizeGoogleAnalytics4Rows('GA4_CONTENT_PERFORMANCE', bundle);
+  // This inspector only ever normalizes Content Performance evidence, so the rows are narrowed to that grain.
+  const normalized = normalizeGoogleAnalytics4Rows('GA4_CONTENT_PERFORMANCE', bundle) as Omit<GoogleAnalytics4NormalizedResult, 'rows'> & { rows: GoogleAnalytics4ContentPerformanceRow[] };
   if (normalized.rows.length !== row_count) throw new Error('GA4 report row coverage is incomplete.');
   const rows = normalized.rows.map((row) => {
     const duration = 'user_engagement_duration' in row ? row.user_engagement_duration ?? null : null;
@@ -96,8 +99,25 @@ export const inspectGoogleAnalytics4ContentFields = (bytes: Uint8Array, requeste
       average_engagement_time_reason: reason,
     };
   });
-  const metricFields = { users: 'totalUsers', sessions: 'sessions', engaged_sessions: 'engagedSessions', engagement_rate: 'engagementRate', key_events: 'keyEvents' };
-  const presence = pages.flatMap((page) => page.rows.map((row) => {
+  const metricFields = { total_users: 'totalUsers', user_engagement_duration: 'userEngagementDuration',
+    users: 'totalUsers', sessions: 'sessions', engaged_sessions: 'engagedSessions', engagement_rate: 'engagementRate', key_events: 'keyEvents' };
+  const observedMetrics = new Map<string, Set<string>>();
+  for (const page of pages) for (const row of page.rows ?? []) {
+    const key = row.dimensionValues[0].value as string;
+    let observed = observedMetrics.get(key);
+    if (!observed) { observed = new Set(); observedMetrics.set(key, observed); }
+    page.metricHeaders.forEach((header, index) => {
+      if (Object.hasOwn(row.metricValues[index], 'value')) observed.add(header.name);
+    });
+  }
+  const presence = isGoogleAnalytics4BatchedContentBundle(bundle) ? normalized.rows.map((row) => {
+    const observed = observedMetrics.get(row.landing_page)!;
+    return {
+      landing_page: true,
+      average_engagement_time: observed.has('userEngagementDuration') && observed.has('sessions'),
+      ...Object.fromEntries(Object.entries(metricFields).map(([field, provider]) => [field, observed.has(provider)])),
+    };
+  }) : pages.flatMap((page) => (page.rows ?? []).map((row) => {
     const hasMetric = (name: string) => {
       const index = page.metricHeaders.findIndex((header) => header.name === name);
       return index >= 0 && Object.hasOwn(row.metricValues[index], 'value');
@@ -119,6 +139,8 @@ export const inspectGoogleAnalytics4ContentFields = (bytes: Uint8Array, requeste
   }
   if (bundle.bundle_schema_version === 1) {
     issues.push(
+      { code: 'SOURCE_CHANGE_REQUIRED', requirement_id: 'total_users', actual: 'Legacy Content evidence does not acquire totalUsers; activeUsers cannot substitute.' },
+      { code: 'SOURCE_CHANGE_REQUIRED', requirement_id: 'user_engagement_duration', actual: 'Legacy Content evidence does not acquire userEngagementDuration.' },
       { code: 'SOURCE_CHANGE_REQUIRED', requirement_id: 'users', actual: 'Legacy Content evidence does not acquire totalUsers; activeUsers cannot substitute.' },
       { code: 'SOURCE_CHANGE_REQUIRED', requirement_id: 'average_engagement_time', actual: 'Legacy Content evidence does not acquire userEngagementDuration.' },
     );
@@ -139,13 +161,14 @@ export const inspectGoogleAnalytics4ContentFields = (bytes: Uint8Array, requeste
     },
     // A provider placeholder is valid evidence, but it does not identify a page.
     unresolved_observations: normalized.rows.map((row) => ({ landing_page: row.landing_page === '(not set)' })),
-    unsupported_fields: bundle.bundle_schema_version === 1 ? ['users', 'average_engagement_time'] : [],
+    unsupported_fields: bundle.bundle_schema_version === 1 ? ['total_users', 'user_engagement_duration', 'users', 'average_engagement_time'] : [],
     context: {
       property_id: bundle.request.property_id, requested_start_date: bundle.request.start_date, requested_end_date: bundle.request.end_date,
-      dimension_headers: pages[0].dimensionHeaders.map((header) => header.name), metric_headers: pages[0].metricHeaders.map((header) => header.name),
+      dimension_headers: pages[0].dimensionHeaders.map((header) => header.name), metric_headers: isGoogleAnalytics4BatchedContentBundle(bundle) ? bundle.request.metric_groups.flat() : pages[0].metricHeaders.map((header) => header.name),
       provider_metadata: normalized.provider_metadata,
       ...(reportingWindow === undefined ? {} : { reporting_window: reportingWindow }),
       metric_provenance: {
+        total_users: { origin: 'PROVIDER_METRIC', metric: 'totalUsers' },
         users: { origin: 'PROVIDER_METRIC_ALIAS', metric: 'totalUsers' },
         user_engagement_duration: { origin: 'PROVIDER_METRIC', metric: 'userEngagementDuration', unit: 'seconds' },
         average_engagement_time: { origin: 'DERIVED', expression: 'userEngagementDuration / sessions', unit: 'seconds' },

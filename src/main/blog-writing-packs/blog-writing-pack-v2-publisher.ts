@@ -5,6 +5,7 @@ import { evaluateBlogWritingPackV2Readiness } from './blog-writing-pack-v2-readi
 import { inspectBlogWritingPackV2Fields } from './blog-writing-pack-v2-field-compliance';
 import { blocksBlogV2Publication, blogV2FileReference } from './blog-writing-pack-v2-publication-format';
 import type { BlogWritingPackStore } from './blog-writing-pack-store';
+import { snapshotBlogWritingPackV2Requirements } from './blog-writing-pack-v2-requirements';
 
 class PublicationBlocked extends Error {
   constructor(readonly readiness: BlogWritingPackV2ReadinessEvaluation) { super('Blog v2 publication is blocked.'); }
@@ -21,6 +22,9 @@ export const publishBlogWritingPackV2 = async (
   if (request.package_id === request.draft_id) throw new Error('Publication must not overwrite its frozen draft.');
   const draft = await dependencies.store.readDraft(request.draft_id);
   if (draft.workspace_id !== request.workspace_id) throw new Error('Publication draft is outside the selected Workspace.');
+  if (draft.requirements !== undefined && !isDeepStrictEqual(draft.requirements, snapshotBlogWritingPackV2Requirements(request.requirements))) {
+    throw new Error('Blog v2 frozen requirements cannot change during publication.');
+  }
   try {
     const publication = await dependencies.store.publishJsonV2(request.package_id, async (writeEvidence) => {
       const acquired = [];

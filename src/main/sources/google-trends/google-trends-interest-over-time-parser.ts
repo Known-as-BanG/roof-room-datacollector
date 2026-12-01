@@ -12,6 +12,8 @@ export interface GoogleTrendsInterestValue {
   query: string;
   geography_label: string;
   relative_interest: number | null;
+  // Provider wrote "<1": above zero but below one. Kept as a bound, never coerced to 0 or 1.
+  relative_interest_bound?: 'LESS_THAN_ONE';
 }
 
 export interface GoogleTrendsInterestRow {
@@ -331,12 +333,16 @@ const requireIsoDate = (
 
 const parseRelativeInterest = (
   rawValue: string,
-): number | null => {
+): Pick<GoogleTrendsInterestValue, 'relative_interest' | 'relative_interest_bound'> => {
   const value =
     rawValue.trim();
 
   if (value.length === 0) {
-    return null;
+    return { relative_interest: null };
+  }
+
+  if (value === '<1') {
+    return { relative_interest: null, relative_interest_bound: 'LESS_THAN_ONE' };
   }
 
   if (!/^\d+$/u.test(value)) {
@@ -348,7 +354,7 @@ const parseRelativeInterest = (
     );
   }
 
-  return Number(value);
+  return { relative_interest: Number(value) };
 };
 
 export const parseGoogleTrendsInterestOverTimeCsv = (
@@ -509,12 +515,11 @@ export const parseGoogleTrendsInterestOverTimeCsv = (
           geography_label:
             seriesIdentity
               .geography_label,
-          relative_interest:
-            parseRelativeInterest(
-              rawRow[
-                seriesIndex + 1
-              ],
-            ),
+          ...parseRelativeInterest(
+            rawRow[
+              seriesIndex + 1
+            ],
+          ),
         }),
       );
 

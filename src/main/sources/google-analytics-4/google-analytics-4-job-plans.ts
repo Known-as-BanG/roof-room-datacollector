@@ -2,7 +2,9 @@ import type { JobPlan } from '../../../shared/run-job';
 import {
   GA4_DATASET_TYPES,
   GA4_PAID_FUNNEL_SESSION_FILTER,
+  GA4_SOURCE_DATASET_TYPES,
   GOOGLE_ANALYTICS_4_SOURCE_ID,
+  isGoogleAnalytics4PaidFunnelDataset,
   type GoogleAnalytics4DatasetType,
   type GoogleAnalytics4RequestContext,
 } from '../../../shared/google-analytics-4';
@@ -68,7 +70,7 @@ export const createGoogleAnalytics4JobPlans = (
     || new Set(datasetTypes).size !== datasetTypes.length
     || datasetTypes.some(
       (datasetType) =>
-        !(GA4_DATASET_TYPES as readonly string[]).includes(datasetType),
+        !(GA4_SOURCE_DATASET_TYPES as readonly string[]).includes(datasetType),
     )
   ) {
     throw new Error(
@@ -77,7 +79,7 @@ export const createGoogleAnalytics4JobPlans = (
   }
 
   return datasetTypes.map<JobPlan>((datasetType) => {
-    if (datasetType === 'GA4_PAID_FUNNEL') {
+    if (isGoogleAnalytics4PaidFunnelDataset(datasetType)) {
       const sourceContext = {
         dataset_type: datasetType,
         start_date: startDate,

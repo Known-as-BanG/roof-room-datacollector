@@ -9,6 +9,7 @@ import {
 } from '../../../shared/ikas-products';
 import {
   requireAbsoluteFileImportPath,
+  requireFileImportIdentity,
 } from '../file-import/file-import-evidence';
 
 export const IKAS_PRODUCTS_TASK_ID =
@@ -22,6 +23,7 @@ export interface IkasProductsJobContext {
   source_id: typeof IKAS_PRODUCTS_SOURCE_ID;
   source_mode: typeof IKAS_PRODUCTS_SOURCE_MODE;
   file_path: string;
+  file_evidence?: { sha256: string; byte_size: number };
 }
 
 export const createIkasProductsJobContext = (
@@ -50,6 +52,7 @@ export const createIkasProductsJobContext = (
     );
   }
 
+  const identity = requireFileImportIdentity(context.file_evidence);
   return {
     task_id:
       IKAS_PRODUCTS_TASK_ID,
@@ -61,6 +64,7 @@ export const createIkasProductsJobContext = (
       requireAbsoluteFileImportPath(
         context.file_path,
       ),
+    ...(identity === undefined ? {} : { file_evidence: identity }),
   };
 };
 
@@ -93,4 +97,5 @@ export const ikasProductsContextAsJson = (
     context.source_mode,
   file_path:
     context.file_path,
+  ...(context.file_evidence === undefined ? {} : { file_evidence: context.file_evidence }),
 });

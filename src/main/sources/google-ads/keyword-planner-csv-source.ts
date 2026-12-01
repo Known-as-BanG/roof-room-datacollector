@@ -11,6 +11,7 @@ import type {
   SourceReadinessResult,
 } from '../../../shared/source';
 import {
+  isUnchangedFileImport,
   readFileImportEvidence,
 } from '../file-import/file-import-evidence';
 import {
@@ -89,6 +90,14 @@ implements CollectingDataSourceModule {
         await readFileImportEvidence(
           jobContext.file_path,
         );
+
+      if (!isUnchangedFileImport(evidence.bytes, jobContext.file_evidence)) {
+        return {
+          result_type: 'FAILED',
+          error_code: 'FILE_CHANGED_AFTER_REVIEW',
+          message: 'The Keyword Planner CSV changed after Review; Review again before Start.',
+        };
+      }
 
       return {
         result_type:

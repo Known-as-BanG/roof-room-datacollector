@@ -57,10 +57,11 @@ export const normalizeKeywordPerformanceRows = (
         criterion.primaryStatus,
         'adGroupCriterion.primaryStatus',
       ),
-      system_serving_status: requireReportingText(
-        criterion.systemServingStatus,
-        'adGroupCriterion.systemServingStatus',
-      ),
+      // Google Ads omits serving status for REMOVED criteria; keep it missing rather than inventing a status.
+      system_serving_status: criterion.status === 'REMOVED'
+        && (criterion.systemServingStatus === undefined || criterion.systemServingStatus === null)
+        ? null
+        : requireReportingText(criterion.systemServingStatus, 'adGroupCriterion.systemServingStatus'),
       negative: requireReportingBoolean(criterion.negative, 'adGroupCriterion.negative'),
       cpc_bid_micros: reportingNumberOrNull(
         criterion.cpcBidMicros,

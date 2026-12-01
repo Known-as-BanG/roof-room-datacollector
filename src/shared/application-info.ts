@@ -1,4 +1,6 @@
+import type { DesktopBlogV2Intent, DesktopBlogV2Response } from './desktop-blog-writing-pack-v2';
 import type { BootstrapStatus } from './bootstrap-status';
+import type { IkasSnapshotIntent, IkasSnapshotResult } from './ikas-products-snapshot';
 import type { DesktopDataPackageExportResult } from './data-package';
 import type {
   DesktopCollectionState,
@@ -11,6 +13,7 @@ import type {
   DesktopReviewedRunDraft,
   DesktopRunDraft,
   DesktopRunState,
+  DesktopDraftStartResult,
   DesktopWorkspaceConnectionView,
   DesktopWorkspaceView,
 } from './desktop-multisource';
@@ -71,9 +74,11 @@ export const IPC_CHANNELS = {
   DESKTOP_RUNS: 'desktop:runs',
   DESKTOP_PRESETS: 'desktop:presets',
   DESKTOP_CREATE_PRESET: 'desktop:create-preset',
+  DESKTOP_CREATE_BLOG_SIX_PLUS_ONE_PRESET: 'desktop:create-blog-six-plus-one-preset',
   DESKTOP_UPDATE_PRESET: 'desktop:update-preset',
   DESKTOP_DELETE_PRESET: 'desktop:delete-preset',
   DESKTOP_CREATE_DRAFT: 'desktop:create-draft',
+  DESKTOP_IKAS_SNAPSHOT: 'desktop:ikas-snapshot',
   DESKTOP_REVIEW_DRAFT: 'desktop:review-draft',
   DESKTOP_START_DRAFT: 'desktop:start-draft',
   DESKTOP_RUN_STATE: 'desktop:run-state',
@@ -87,14 +92,17 @@ export const IPC_CHANNELS = {
   DESKTOP_TASK_PACKAGE_REVIEW: 'desktop:task-package:review',
   DESKTOP_TASK_PACKAGE_START: 'desktop:task-package:start',
   DESKTOP_TASK_PACKAGE_OPEN: 'desktop:task-package:open',
+  DESKTOP_BLOG_WRITING_PACK_V2: 'desktop:blog-writing-pack:v2',
   DESKTOP_BLOG_WRITING_PACK_BUILD: 'desktop:blog-writing-pack:build',
   DESKTOP_BLOG_WRITING_PACK_OPEN: 'desktop:blog-writing-pack:open',
   DESKTOP_BLOG_WRITING_PACK_REVEAL: 'desktop:blog-writing-pack:reveal',
 } as const;
 
 export type DesktopInputFileKind =
+  | 'CURRENT_ORDERS_CSV'
   | 'IKAS_PRODUCTS_XLSX'
-  | 'KEYWORD_PLANNER_CSV';
+  | 'KEYWORD_PLANNER_CSV'
+  | 'KEYWORD_LIST_CSV';
 
 export interface DesktopInputFileSelectionRequest {
   input_kind: DesktopInputFileKind;
@@ -106,6 +114,7 @@ export interface DesktopInputFileSelectionResult {
   file_name: string | null;
   file_size_bytes: number | null;
   file_type: 'XLSX' | 'CSV' | null;
+  keywords?: string[];
 }
 
 export interface ApplicationInfo {
@@ -117,6 +126,7 @@ export interface ApplicationInfo {
 }
 
 export interface RoofRoomApi {
+  ikasProductsSnapshot: (intent: IkasSnapshotIntent) => Promise<IkasSnapshotResult>;
   getApplicationInfo: () => Promise<ApplicationInfo>;
   getBootstrapStatus: () => Promise<BootstrapStatus>;
   getCollectionState: () =>
@@ -168,11 +178,13 @@ export interface RoofRoomApi {
     preset_name: string;
     reusable_configuration: import('./collection-configuration').ReusableCollectionConfiguration;
   }) => Promise<import('./collection-configuration').SavedCollectionPresetRecord>;
+  createBlogSixPlusOnePreset: (workspace_id: string) => Promise<import('./collection-configuration').SavedCollectionPresetRecord>;
   updateDesktopPreset: (input: {
     workspace_id: string;
     preset_id: string;
     preset_name: string;
     reusable_configuration: import('./collection-configuration').ReusableCollectionConfiguration;
+    ikas_products_file?: string | null;
   }) => Promise<import('./collection-configuration').SavedCollectionPresetRecord>;
   deleteDesktopPreset: (input: {
     workspace_id: string;
@@ -184,7 +196,7 @@ export interface RoofRoomApi {
     draft:
       DesktopRunDraft
       | DesktopReviewedRunDraft,
-  ) => Promise<DesktopRunState>;
+  ) => Promise<DesktopDraftStartResult>;
   getDesktopRunState: (run_id: string) => Promise<DesktopRunState>;
   retryDesktopFailed: (run_id: string) => Promise<DesktopRunState>;
   resumeDesktopInterrupted: (run_id: string) => Promise<DesktopRunState>;
@@ -207,6 +219,7 @@ export interface RoofRoomApi {
   openDesktopTaskPackage: (
     input: { package_id: string },
   ) => Promise<DesktopTaskPackageResponse<{ package_id: string }>>;
+  blogWritingPackV2: (intent: DesktopBlogV2Intent) => Promise<DesktopBlogV2Response>;
   buildBlogWritingPack: (
     run_id: string,
   ) => Promise<DesktopBlogWritingPackResponse<DesktopBlogWritingPackBuildResult>>;

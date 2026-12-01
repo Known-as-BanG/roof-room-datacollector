@@ -170,3 +170,15 @@ test('manual import missing context is an evidence-context blocker, not proof fr
   const result = await f.evaluate(profile());
   assert.ok(result.blockers.some((b) => b.code === 'EVIDENCE_INVALID' && b.requirement_id === 'keyword_planner_request_context'));
 });
+
+test('manual CSV covers only explicitly frozen observed keywords and keeps source scope unresolved', async () => {
+  const f = fixture(); const ctx = { source_id: CSV, task_id: 'keyword-planner-manual-csv-import', source_mode: 'FILE_IMPORT' };
+  const selected = selection(f, 'csv', manual(), ctx, 'VALID', CSV);
+  const requirements = { ...profile(), keyword_planner_keywords: ['manual observed', 'absent manual keyword'], serp_queries: null };
+  await f.persist([selected], undefined, requirements);
+  const result = await f.evaluate(requirements);
+  assert.deepEqual(result.datasets.find((item) => item.dataset_type === 'KEYWORD_HISTORICAL_METRICS').required_set_coverage,
+    { status: 'MISSING', required: ['manual observed', 'absent manual keyword'], observed: ['manual observed'], missing: ['absent manual keyword'] });
+  assert.ok(result.blockers.some((b) => b.requirement_id === 'manual_csv_scope'));
+  assert.deepEqual(fs.readFileSync(path.join(f.root, 'runs', selected.run_id, 'raw.json')), manual());
+});

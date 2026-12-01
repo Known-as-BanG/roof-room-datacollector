@@ -92,6 +92,7 @@ assert.deepEqual(ids, [
   'bitkimark-sitemap',
   'google-ads-change-history',
   'google-ads-configuration',
+  'google-ads-customer-metadata',
   'google-ads-search-reporting',
   'google-ads-search-terms',
   'google-analytics-4',

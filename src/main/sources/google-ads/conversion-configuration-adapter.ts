@@ -280,7 +280,7 @@ export const normalizeCustomerConversionGoalRows = (
         goal.origin,
         'customerConversionGoal.origin',
       ),
-      biddable: requireBoolean(
+      biddable: optionalBoolean(
         goal.biddable,
         'customerConversionGoal.biddable',
       ),
@@ -370,7 +370,7 @@ export const normalizeCampaignConversionGoalRows = (
         goal.origin,
         'campaignConversionGoal.origin',
       ),
-      biddable: requireBoolean(
+      biddable: optionalBoolean(
         goal.biddable,
         'campaignConversionGoal.biddable',
       ),

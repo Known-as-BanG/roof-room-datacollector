@@ -34,6 +34,7 @@ const requester = async (request) => {
     new GoogleAdsChangeHistorySource(
       '1234567890',
       requester,
+      () => new Date('2026-10-24T12:00:00Z'),
     );
 
   const result =
@@ -44,8 +45,10 @@ const requester = async (request) => {
         source_id: 'google-ads-change-history',
         dataset_type: 'CHANGE_HISTORY',
         customer_id: '1234567890',
-        requested_date_start: '2026-01-01',
-        requested_date_end: '2026-01-31',
+        requested_date_start: '2026-09-25',
+        requested_date_end: '2026-10-23',
+        time_zone: 'Europe/Istanbul',
+        metadata_evidence: [{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],
         dataset_schema_version: 1,
       },
     });
@@ -62,13 +65,28 @@ const requester = async (request) => {
 
   assert.match(
     calls[0].body.query,
-    /change_date_time >= '2026-01-01'/u,
+    /change_date_time >= '2026-09-25'/u,
   );
 
   assert.match(
     calls[0].body.query,
-    /change_date_time <= '2026-01-31'/u,
+    /change_date_time < '2026-10-24' LIMIT 10000/u,
   );
+
+  const valid = {source_id:'google-ads-change-history',dataset_type:'CHANGE_HISTORY',customer_id:'1234567890',
+    requested_date_start:'2026-09-25',requested_date_end:'2026-10-23',time_zone:'Europe/Istanbul',
+    metadata_evidence:[{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],dataset_schema_version:1};
+  for (const [now, change] of [
+    ['2026-10-24T21:00:00Z',{}], ['2026-10-24T12:00:00Z',{time_zone:undefined}],
+    ['2026-10-24T12:00:00Z',{time_zone:'UTC'}], ['2026-10-24T12:00:00Z',{metadata_evidence:[]}],
+    ['2026-10-28T06:31:25.336Z',{requested_date_start:'2026-09-28',requested_date_end:'2026-10-27'}],
+  ]) {
+    const before=calls.length;
+    const invalid=await new GoogleAdsChangeHistorySource('1234567890',requester,()=>new Date(now))
+      .collect({source_context:{...valid,...change}});
+    assert.equal(invalid.result_type,'FAILED');assert.equal(invalid.error_code,'SOURCE_CONFIGURATION_INVALID');
+    assert.equal(calls.length,before);
+  }
 
   console.log(
     'PASS GOOGLE-ADS-CHANGE-HISTORY-SOURCE-COLLECT-001: source collection produces raw artifact',

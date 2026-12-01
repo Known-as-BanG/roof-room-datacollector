@@ -92,8 +92,11 @@ assert.deepEqual(
       },
       'google-ads-search-terms': {
         included: true,
-        task_id: 'google-ads-search-terms-30-days',
-        date_policy: 'TODAY_MINUS_30_TO_YESTERDAY',
+        customer_id: null,
+        tasks: [
+          { task_id: 'google-ads-search-terms-7-days', date_policy: 'TODAY_MINUS_7_TO_YESTERDAY' },
+          { task_id: 'google-ads-search-terms-30-days', date_policy: 'TODAY_MINUS_30_TO_YESTERDAY' },
+        ],
       },
       'google-search-console-query': {
         included: true,
@@ -162,8 +165,11 @@ assert.deepEqual(
   growthScope['google-ads-search-terms'],
   {
     included: true,
-    task_id: 'google-ads-search-terms-30-days',
-    date_policy: 'TODAY_MINUS_30_TO_YESTERDAY',
+    customer_id: null,
+    tasks: [
+      { task_id: 'google-ads-search-terms-7-days', date_policy: 'TODAY_MINUS_7_TO_YESTERDAY' },
+      { task_id: 'google-ads-search-terms-30-days', date_policy: 'TODAY_MINUS_30_TO_YESTERDAY' },
+    ],
   },
 );
 

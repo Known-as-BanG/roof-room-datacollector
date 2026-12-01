@@ -1,4 +1,11 @@
 import './main/app/packaged-qa-startup';
+import { readAcceptedActionEvidence } from './main/app/desktop-action-conversions-review';
+import { readAcceptedGscFinality } from './main/sources/google-search-console/gsc-finality-evidence';
+import { executeGscDiscoveryPrerequisite } from './main/app/desktop-gsc-discovery-execution';
+
+import { DesktopBlogWritingPackV2Controller } from './main/app/desktop-blog-writing-pack-v2-controller';
+import { createDesktopBlogWritingPackV2Handler } from './main/app/desktop-blog-writing-pack-v2-ipc';
+
 
 import {
   app,
@@ -10,8 +17,9 @@ import {
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import started from 'electron-squirrel-startup';
+import { parseKeywordListCsv } from './shared/keyword-list-csv';
 
 import { ensureApplicationDirectories } from './main/app/application-directories';
 import {
@@ -22,6 +30,7 @@ import type {
 } from './main/app/google-trends-desktop-controller';
 import {
   findLatestExportWorkbook,
+  createBlogWritingPackV2FileActions,
   resolveBlogWritingPackDirectory,
   resolveBlogWritingPackWorkbook,
 } from './main/app/application-file-access';
@@ -50,6 +59,9 @@ import {
 import { StateRepository } from './main/storage/state-repository';
 import { StorageManager } from './main/storage/storage-manager';
 import { ProductionDataPackageLoader } from './main/export/production-data-package-loader';
+import { readGrowthSearchTermsMetadata } from './main/sources/google-ads/growth-search-terms-planning';
+import { readGoogleAnalytics4PropertyTimeZone } from './main/sources/google-analytics-4/google-analytics-4-timezone-evidence';
+import { GoogleApiRuntimeFactory } from './main/sources/google-api/google-api-runtime';
 import { ElectronSafeStorageCredentialStore } from './main/core/electron-safe-storage-credential-store';
 import { ReadinessRegistry } from './main/core/readiness-registry';
 import {
@@ -58,6 +70,8 @@ import {
 } from './main/core/freshness-registry';
 import { DesktopExecutionService } from './main/app/desktop-execution-service';
 import { createProductionCollectionRuntime } from './main/app/production-collection-runtime';
+import { IkasProductsSnapshotStore } from './main/sources/ikas/ikas-products-snapshot-store';
+import { createDesktopIkasSnapshotHandler } from './main/app/desktop-ikas-snapshot-ipc';
 import { StructuredLogger } from './main/logging/structured-logger';
 import { DesktopMultiSourceController } from './main/app/desktop-multisource-controller';
 import { createDesktopRunExportHandler } from './main/app/desktop-run-export-ipc';
@@ -125,10 +139,12 @@ let googleTrendsShutdownPromise:
     null;
 
 let desktopMultiSourceController: DesktopMultiSourceController | null = null;
+let ikasSnapshotHandler: ReturnType<typeof createDesktopIkasSnapshotHandler<IpcMainInvokeEvent>> | null = null;
 let desktopRepository: StateRepository | null = null;
 let desktopExecutionService: DesktopExecutionService | null = null;
 let desktopTaskPackageComposition:
   ReturnType<typeof createAdsOptimizationPackDesktopComposition> | null = null;
+let desktopBlogWritingPackV2Handler: ReturnType<typeof createDesktopBlogWritingPackV2Handler<IpcMainInvokeEvent>> | null = null;
 let desktopBlogWritingPackHandlers:
   ReturnType<typeof createDesktopBlogWritingPackHandlers<IpcMainInvokeEvent>> | null = null;
 let workspaceConnectionManagementService:
@@ -430,8 +446,11 @@ const registerIpcHandlers = (
       if (
         value.input_kind !==
         'IKAS_PRODUCTS_XLSX'
+        && value.input_kind !== 'CURRENT_ORDERS_CSV'
         && value.input_kind !==
           'KEYWORD_PLANNER_CSV'
+        && value.input_kind !==
+          'KEYWORD_LIST_CSV'
       ) {
         throw new Error(
           'Desktop input-file kind is unsupported.',
@@ -444,7 +463,9 @@ const registerIpcHandlers = (
             value.input_kind
               === 'IKAS_PRODUCTS_XLSX'
               ? 'Select İkas Products XLSX'
-              : 'Select Keyword Planner Keyword Stats CSV',
+              : value.input_kind === 'KEYWORD_LIST_CSV'
+                ? 'Upload Keywords CSV'
+                : value.input_kind === 'CURRENT_ORDERS_CSV' ? 'Select already-anonymized orders CSV' : 'Select Keyword Planner Keyword Stats CSV',
           properties: [
             'openFile',
           ],
@@ -454,7 +475,9 @@ const registerIpcHandlers = (
                 value.input_kind
                   === 'IKAS_PRODUCTS_XLSX'
                   ? 'Excel Workbook'
-                  : 'Keyword Stats CSV',
+                  : value.input_kind === 'KEYWORD_LIST_CSV'
+                    ? 'Keyword List CSV'
+                    : value.input_kind === 'CURRENT_ORDERS_CSV' ? 'Orders CSV' : 'Keyword Stats CSV',
               extensions: [
                 value.input_kind
                   === 'IKAS_PRODUCTS_XLSX'
@@ -495,6 +518,12 @@ const registerIpcHandlers = (
         );
       }
 
+      let keywords: string[] | undefined;
+      if (value.input_kind === 'KEYWORD_LIST_CSV') {
+        if (fileStat.size > 1_000_000) throw new Error('Keyword list CSV must be 1 MB or smaller.');
+        keywords = parseKeywordListCsv(await readFile(filePath));
+      }
+
       return {
         canceled:
           false,
@@ -510,6 +539,7 @@ const registerIpcHandlers = (
           value.input_kind === 'IKAS_PRODUCTS_XLSX'
             ? 'XLSX'
             : 'CSV',
+        ...(keywords === undefined ? {} : { keywords }),
       };
     },
   );
@@ -605,6 +635,12 @@ const registerIpcHandlers = (
     taskPackageHandlers.open,
   );
 
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_BLOG_WRITING_PACK_V2, (event, intent) => {
+    assertTrustedIpcSender(event);
+    if (desktopBlogWritingPackV2Handler === null) throw new Error('Blog v2 is unavailable.');
+    return desktopBlogWritingPackV2Handler(event, intent);
+  });
+
   const requireBlogWritingPackHandlers = (event: IpcMainInvokeEvent) => {
     assertTrustedIpcSender(event);
     if (desktopBlogWritingPackHandlers === null) {
@@ -629,6 +665,11 @@ const registerIpcHandlers = (
     assertTrustedIpcSender(event);
     if (typeof workspaceId !== 'string' || workspaceId.trim().length === 0) throw new Error('workspace_id must be a non-empty string.');
     return requireDesktopController().listPresets(workspaceId);
+  });
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_CREATE_BLOG_SIX_PLUS_ONE_PRESET, (event, workspaceId: unknown) => {
+    assertTrustedIpcSender(event);
+    if (typeof workspaceId !== 'string' || workspaceId.trim().length === 0) throw new Error('workspace_id must be a non-empty string.');
+    return requireDesktopController().createBlogSixPlusOnePreset(workspaceId);
   });
   ipcMain.handle(
     IPC_CHANNELS.DESKTOP_CREATE_PRESET,
@@ -685,6 +726,7 @@ const registerIpcHandlers = (
         preset_id?: unknown;
         preset_name?: unknown;
         reusable_configuration?: unknown;
+        ikas_products_file?: unknown;
       };
 
       if (
@@ -700,6 +742,8 @@ const registerIpcHandlers = (
       ) {
         throw new Error('Desktop preset update input is invalid.');
       }
+      if (value.ikas_products_file !== undefined && value.ikas_products_file !== null
+        && (typeof value.ikas_products_file !== 'string' || !value.ikas_products_file.trim())) throw new Error('Invalid Products file selection.');
 
       return requireDesktopController().updatePreset({
         workspace_id: value.workspace_id,
@@ -707,6 +751,7 @@ const registerIpcHandlers = (
         preset_name: value.preset_name,
         reusable_configuration:
           value.reusable_configuration as import('./shared/collection-configuration').ReusableCollectionConfiguration,
+        ...(value.ikas_products_file !== undefined ? { ikas_products_file: value.ikas_products_file as string | null } : {}),
       });
     },
   );
@@ -768,6 +813,11 @@ const registerIpcHandlers = (
     const value = input as { workspace_id?: unknown; origin?: unknown };
     if (typeof value.workspace_id !== 'string' || typeof value.origin !== 'object' || value.origin === null) throw new Error('Desktop draft input is invalid.');
     return requireDesktopController().createDraft({ workspace_id: value.workspace_id, origin: value.origin as RunDraftOrigin });
+  });
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_IKAS_SNAPSHOT, (event, input: unknown) => {
+    assertTrustedIpcSender(event);
+    if (!ikasSnapshotHandler) throw new Error('Products snapshots are unavailable.');
+    return ikasSnapshotHandler(event, input);
   });
   ipcMain.handle(IPC_CHANNELS.DESKTOP_REVIEW_DRAFT, (event, draft: unknown) => {
     assertTrustedIpcSender(event);
@@ -994,7 +1044,8 @@ const initializeBootstrapStatus =
     const database = initializeDatabase(directories);
 
     if (database.status === 'READY') {
-      desktopRepository = new StateRepository(getDatabasePath(directories));
+      const activeDesktopRepository = new StateRepository(getDatabasePath(directories));
+      desktopRepository = activeDesktopRepository;
       const desktopStorage = new StorageManager(directories);
       const productionDataPackageLoader = new ProductionDataPackageLoader(
         desktopRepository,
@@ -1003,6 +1054,7 @@ const initializeBootstrapStatus =
       const credentialStore = new ElectronSafeStorageCredentialStore(
         `${directories.app_data_root}/credentials`,
       );
+      const googleApiRuntime = new GoogleApiRuntimeFactory(desktopRepository, credentialStore);
       const providerConfigurationService =
         createElectronGoogleProviderConfigurationService(credentialStore);
       googleProviderConfigurationService = providerConfigurationService;
@@ -1021,6 +1073,7 @@ const initializeBootstrapStatus =
             if (sourceId === 'serpapi') return { kind: 'ON_DEMAND' };
             const defaultPolicy =
               sourceId === 'ikas-products'
+              || sourceId === 'current-orders-csv'
               || sourceId === 'google-keyword-planner-csv'
                 ? { kind: 'MANUAL_IMPORT' as const }
                 : { kind: 'UNKNOWN' as const };
@@ -1048,6 +1101,7 @@ const initializeBootstrapStatus =
 
             if (
               sourceId === 'ikas-products'
+              || sourceId === 'current-orders-csv'
               || sourceId === 'google-keyword-planner-csv'
             ) {
               const runFilePath =
@@ -1099,7 +1153,7 @@ const initializeBootstrapStatus =
         domain: string;
       } | undefined => {
         const jobs =
-          desktopRepository.listJobs(
+          activeDesktopRepository.listJobs(
             run_id,
           );
 
@@ -1123,13 +1177,47 @@ const initializeBootstrapStatus =
         };
       };
 
+      const ikasSnapshots = new IkasProductsSnapshotStore(path.join(directories.data, 'active-imports'), desktopRepository, productionDataPackageLoader);
+      ikasSnapshotHandler = createDesktopIkasSnapshotHandler({ assertTrustedSender: assertTrustedIpcSender, store: ikasSnapshots });
       desktopMultiSourceController =
         new DesktopMultiSourceController({
+          ikas_snapshots: ikasSnapshots,
           google_trends_query_groups:
             googleTrendsQueryGroups,
 
           repository:
             desktopRepository,
+
+          load_gsc_finality: (workspace_id, site_url) => readAcceptedGscFinality(
+            { workspace_id, site_url }, { repository: desktopRepository!, loader: productionDataPackageLoader },
+          ),
+
+          authorize_gsc_discovery: async (input) => {
+            const workspace = activeDesktopRepository.getWorkspace(input.workspace_id);
+            if (!workspace) return false;
+            const response = await dialog.showMessageBox({ type: 'question',
+              title: 'GSC finality discovery', message: 'Refresh the GSC boundary for preset planning?',
+              detail: `Workspace: ${workspace.workspace_name}\nProperty: ${input.site_url}\nWeb · Turkey · Pacific dates ${input.requested_date_start} → ${input.requested_date_end}\n\nAuthorize one date-only GSC discovery. Its evidence will be saved before the preset is reviewed.`,
+              buttons: ['Cancel', 'Discover boundary'], defaultId: 0, cancelId: 0,
+            });
+            return response.response === 1;
+          },
+          execute_gsc_discovery: async (input) => {
+            if (!desktopExecutionService) throw new Error('GSC discovery execution is unavailable.');
+            return executeGscDiscoveryPrerequisite(input, { repository: activeDesktopRepository,
+              application_version: app.getVersion(), execute: (run_id) => desktopExecutionService!.execute(run_id) });
+          },
+
+          load_ads_actions: (workspace_id, customer_id, artifact_id) => readAcceptedActionEvidence(
+            workspace_id, customer_id, artifact_id, desktopRepository!, productionDataPackageLoader,
+          ),
+          load_ads_customer_metadata: (workspace_id, customer_id) => readGrowthSearchTermsMetadata(
+            { workspace_id, customer_id }, { repository: desktopRepository!, loader: productionDataPackageLoader },
+          ),
+
+          load_ga4_property_timezone: (workspace_id, property_id) => readGoogleAnalytics4PropertyTimeZone(
+            { workspace_id, property_id }, { repository: desktopRepository!, loader: productionDataPackageLoader },
+          ),
 
           readiness: {
             getReadiness: async (
@@ -1162,7 +1250,7 @@ const initializeBootstrapStatus =
                 source_id === 'google-analytics-4'
               ) {
                 const connection =
-                  desktopRepository.getSourceConnection(
+                  activeDesktopRepository.getSourceConnection(
                     workspace_id,
                     source_id,
                   );
@@ -1368,13 +1456,14 @@ const initializeBootstrapStatus =
           },
         });
       const productionRuntime = createProductionCollectionRuntime({
+        ikas_snapshots: ikasSnapshots,
         repository: desktopRepository,
         credentialStore,
         directories,
         googleTrendsSource: runtime.source,
         logger: new StructuredLogger(directories),
       });
-      desktopExecutionService = new DesktopExecutionService(productionRuntime.orchestrator);
+      desktopExecutionService = new DesktopExecutionService(productionRuntime.orchestrator, ikasSnapshots.observeExecution);
       const executionService = desktopExecutionService;
       const taskPackageDesktopController = desktopMultiSourceController;
       desktopTaskPackageComposition = createAdsOptimizationPackDesktopComposition({
@@ -1421,6 +1510,15 @@ const initializeBootstrapStatus =
         'blog-writing-packs',
       );
       const blogWritingPackStore = new BlogWritingPackStore(blogWritingPacksRoot);
+      desktopBlogWritingPackV2Handler = createDesktopBlogWritingPackV2Handler({
+        assertTrustedSender: assertTrustedIpcSender,
+        controller: new DesktopBlogWritingPackV2Controller({
+          repository: desktopRepository, loader: productionDataPackageLoader, store: blogWritingPackStore,
+          now: () => new Date(), application_version: app.getVersion(),
+          create_id: () => `blog_v2_${randomUUID().replace(/-/gu, '')}`,
+          file_actions: createBlogWritingPackV2FileActions(blogWritingPacksRoot, shell),
+        }),
+      });
       const blogWritingPackController = new DesktopBlogWritingPackController({
         repository: desktopRepository,
         loader: productionDataPackageLoader,
@@ -1564,7 +1662,8 @@ app.on('before-quit', (event) => {
       .finally((): void => {
         googleTrendsShutdownPromise =
           null;
-        app.quit();
+        // Let the prevented native Quit finish before starting another Quit.
+        setImmediate(() => app.quit());
       });
 });
 

@@ -43,15 +43,38 @@ const pascalCase = (value: string): string => (
   `${value.slice(0, 1).toUpperCase()}${value.slice(1)}`
 );
 
+// Only Search/SearchStream request fields are safe locations; provider text and triggers stay private.
+const REQUEST_LOCATION_FIELDS = new Set([
+  'query', 'customer_id', 'customerId', 'summary_row_setting', 'summaryRowSetting',
+]);
+
+const readFieldLocation = (error: Record<string, unknown> | null): string | undefined => {
+  const elements = requireRecord(error?.location)?.fieldPathElements;
+  if (!Array.isArray(elements) || elements.length === 0 || elements.length > 8) return undefined;
+  const path: string[] = [];
+  for (const candidate of elements) {
+    const element = requireRecord(candidate);
+    if (typeof element?.fieldName !== 'string' || !REQUEST_LOCATION_FIELDS.has(element.fieldName)) {
+      return undefined;
+    }
+    const index = element.index;
+    if (index !== undefined && (typeof index !== 'number'
+      || !Number.isInteger(index) || index < 0 || index > 2_147_483_647)) return undefined;
+    path.push(`${element.fieldName}${index === undefined ? '' : `[${index}]`}`);
+  }
+  return path.join('.');
+};
+
 const readGoogleAdsErrors = (
   body: unknown,
-): { status?: string; errorCodes: string[]; requestId?: string } => {
+): { status?: string; errorCodes: string[]; requestId?: string; fieldLocations: string[] } => {
   const providerError = requireRecord(requireRecord(body)?.error);
   const status = safeEnum(providerError?.status);
   const details = Array.isArray(providerError?.details)
     ? providerError.details
     : [];
   const errorCodes: string[] = [];
+  const fieldLocations = new Set<string>();
   let requestId: string | undefined;
 
   for (const candidate of details) {
@@ -68,6 +91,8 @@ const readGoogleAdsErrors = (
 
     for (const candidateError of detail.errors) {
       const error = requireRecord(candidateError);
+      const location = readFieldLocation(error);
+      if (location !== undefined && fieldLocations.size < 3) fieldLocations.add(location);
       const errorCode = requireRecord(error?.errorCode);
       if (!errorCode) continue;
 
@@ -83,7 +108,7 @@ const readGoogleAdsErrors = (
     }
   }
 
-  return { status, errorCodes: [...new Set(errorCodes)].slice(0, 3), requestId };
+  return { status, errorCodes: [...new Set(errorCodes)].slice(0, 3), requestId, fieldLocations: [...fieldLocations] };
 };
 
 const classifyGoogleAdsFailure = (
@@ -170,6 +195,10 @@ export const createGoogleAdsApiResponseError = (
   const categoryDescription = category === undefined
     ? ''
     : `, ${category}`;
+  const statusDescription = provider.status === undefined ? '' : `, provider status ${provider.status}`;
+  const locationDescription = provider.fieldLocations.length === 0
+    ? ''
+    : `, field locations ${JSON.stringify(provider.fieldLocations)}`;
   const providerDescription = provider.errorCodes.length === 0
     ? ''
     : `, provider error ${provider.errorCodes.join(', ')}`;
@@ -179,7 +208,7 @@ export const createGoogleAdsApiResponseError = (
 
   return new GoogleAdsApiResponseError(
     errorCodeParts.join('_'),
-    `Google Ads API request failed with HTTP ${response.status}${categoryDescription}${providerDescription}${requestDescription}.`,
+    `Google Ads API request failed with HTTP ${response.status}${categoryDescription}${statusDescription}${providerDescription}${requestDescription}${locationDescription}.`,
   );
 };
 

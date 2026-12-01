@@ -88,16 +88,19 @@ export class SerpApiClient {
       );
     }
 
+    // Device comes from the validated context: a mobile request is never sent as desktop.
     const query = new URLSearchParams({
       engine: context.engine,
       q: context.query,
       gl: 'tr',
       hl: 'tr',
-      device: 'desktop',
+      device: context.device,
       start: '0',
       output: 'json',
       api_key: apiKey,
     });
+    if (context.location !== undefined) query.set('location', context.location);
+    if (context.num !== undefined) query.set('num', String(context.num));
 
     let response: ApiResponse;
     let receivedAt: string | undefined;

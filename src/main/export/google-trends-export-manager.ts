@@ -85,40 +85,7 @@ export interface GenerateGoogleTrendsExportInput {
   now?: () => Date;
 }
 
-const CSV_DEFINITIONS = [
-  {
-    filename:
-      'RUN_METADATA.csv',
-    key:
-      'run_metadata',
-  },
-  {
-    filename:
-      'QUERY_UNIVERSE.csv',
-    key:
-      'query_universe',
-  },
-  {
-    filename:
-      'GT_24M_RAW.csv',
-    key:
-      'google_trends_rows',
-  },
-  {
-    filename:
-      'VALIDATION_LOG.csv',
-    key:
-      'validation_log',
-  },
-  {
-    filename:
-      'ERROR_LOG.csv',
-    key:
-      'error_log',
-  },
-] as const;
-
-const WORKBOOK_SHEETS = [
+const EXPORT_TABLES = [
   {
     name:
       'RUN_METADATA',
@@ -600,6 +567,8 @@ const createExportData =
               value.query,
             relative_interest:
               value.relative_interest,
+            relative_interest_bound:
+              value.relative_interest_bound ?? null,
             validation_status:
               validation.validation_status,
             raw_artifact_id:
@@ -909,7 +878,7 @@ const createWorkbook =
           },
         ],
       },
-      ...WORKBOOK_SHEETS.map(
+      ...EXPORT_TABLES.map(
         (definition) =>
           tableSheet(
             definition.name,
@@ -1013,11 +982,11 @@ export const generateGoogleTrendsExport =
         string[] = [];
 
       for (const definition of
-        CSV_DEFINITIONS) {
+        EXPORT_TABLES) {
         const outputPath =
           path.resolve(
             exportDirectory,
-            definition.filename,
+            `${definition.name}.csv`,
           );
 
         assertInside(

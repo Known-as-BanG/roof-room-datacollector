@@ -13,6 +13,7 @@ import type {
 import type {
   JsonObject,
   JobRecord,
+  RequestedCollectionConfiguration,
   RunRecord,
   ValidationStatus,
 } from '../../shared/run-job';
@@ -143,8 +144,10 @@ export class MetadataManager {
         input.source_context,
         job,
       );
+    // Multi-source Runs have no run-level request; each query-group source freezes its own request in the snapshot.
     const requested =
-      run.requested_configuration;
+      run.requested_configuration
+      ?? frozenSourceRequest(run.configuration_snapshot, source.source_id);
 
     if (requested === null) {
       throw new Error(
@@ -325,3 +328,31 @@ export class MetadataManager {
     return trimmed;
   }
 }
+
+const REQUEST_STRING_FIELDS = ['source_mode', 'country_code', 'requested_date_start', 'requested_date_end',
+  'category_name', 'search_type', 'selection_type', 'dataset_type'] as const;
+
+const frozenSourceRequest = (
+  snapshot: unknown,
+  sourceId: string,
+): RequestedCollectionConfiguration | null => {
+  const sources = typeof snapshot === 'object' && snapshot !== null ? (snapshot as { sources?: unknown }).sources : undefined;
+  const value = typeof sources === 'object' && sources !== null ? (sources as Record<string, unknown>)[sourceId] : undefined;
+  if (typeof value !== 'object' || value === null) return null;
+  const source = value as Record<string, unknown>;
+  const nullableString = (field: unknown) => field === null || typeof field === 'string';
+  if (!REQUEST_STRING_FIELDS.every((field) => typeof source[field] === 'string')
+    || !nullableString(source.language_code) || !nullableString(source.category_id)) return null;
+  return {
+    source_mode: source.source_mode as string,
+    country_code: source.country_code as string,
+    language_code: source.language_code as string | null,
+    requested_date_start: source.requested_date_start as string,
+    requested_date_end: source.requested_date_end as string,
+    category_id: source.category_id as string | null,
+    category_name: source.category_name as string,
+    search_type: source.search_type as string,
+    selection_type: source.selection_type as string,
+    dataset_type: source.dataset_type as string,
+  };
+};

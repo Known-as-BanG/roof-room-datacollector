@@ -6,11 +6,6 @@ export class SerpApiContextError extends Error {
   constructor() { super('SERP evidence requires its accepted THIRD_PARTY_API context.'); }
 }
 
-// The parser enforces organic ranks and the approved search profile; query coverage remains open.
-export const SERP_SNAPSHOT_OPEN_REQUIREMENTS = {
-  query_coverage: 'The required Blog query set and per-Job coverage policy are unspecified.',
-} as const;
-
 export const inspectSerpApiFields = (bytes: Uint8Array, requested_context: unknown, draft_context?: SerpApiDraftInspectionContext) => {
   let context;
   try { context = requireSerpApiJobContext(requested_context); } catch { throw new SerpApiContextError(); }

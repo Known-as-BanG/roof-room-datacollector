@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   readFile,
   realpath,
@@ -64,4 +65,42 @@ export const readFileImportEvidence = async (
         ),
       ),
   };
+};
+
+export interface FileImportIdentity {
+  sha256: string;
+  byte_size: number;
+}
+
+// Review captures this identity; Start and execution refuse bytes that no longer match it.
+export const requireFileImportIdentity = (
+  value: unknown,
+): FileImportIdentity | undefined => {
+  if (value === undefined) return undefined;
+  const identity = value as Partial<FileImportIdentity> | null;
+  if (
+    typeof identity !== 'object'
+    || identity === null
+    || typeof identity.sha256 !== 'string'
+    || !/^[0-9a-f]{64}$/u.test(identity.sha256)
+    || !Number.isSafeInteger(identity.byte_size)
+    || (identity.byte_size as number) < 0
+  ) {
+    throw new Error('FILE_IMPORT file evidence is invalid.');
+  }
+  return { sha256: identity.sha256, byte_size: identity.byte_size as number };
+};
+
+export const fileImportIdentity = (bytes: Uint8Array): FileImportIdentity => ({
+  sha256: createHash('sha256').update(bytes).digest('hex'),
+  byte_size: bytes.byteLength,
+});
+
+export const isUnchangedFileImport = (
+  bytes: Uint8Array,
+  expected: FileImportIdentity | undefined,
+): boolean => {
+  if (expected === undefined) return true;
+  const actual = fileImportIdentity(bytes);
+  return actual.sha256 === expected.sha256 && actual.byte_size === expected.byte_size;
 };

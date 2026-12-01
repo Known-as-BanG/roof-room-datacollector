@@ -1,7 +1,22 @@
+import { ACTION_CONVERSIONS_TASK_ID, resolveActionConversionsReview, type AcceptedActionEvidence } from './desktop-action-conversions-review';
+import { SEARCH_TERMS_PERIOD_TASK_ID, resolveSearchTermsPeriodReview } from './desktop-search-terms-period-review';
+import { ADS_B_TRENDS_BINDING, ADS_B_TRENDS_GROUPS } from '../presets/bitkimark-ads-trends-binding';
+import { createCurrentOrdersContext, requireAcceptedOrdersImport } from '../sources/orders/current-orders-csv-request';
+import { findDesktopTask, isGoogleAdsSixReportsTask } from '../../desktop-task-catalog';
+import { getPresetExecutionBlockers, type PresetTaskContext } from '../../shared/preset-task-configuration';
+import type { IkasProductsSnapshotStore } from '../sources/ikas/ikas-products-snapshot-store';
+import { ikasSnapshotLabel, type IkasProductsSnapshot, type IkasSnapshotStatus } from '../../shared/ikas-products-snapshot';
+import { discoveryConfiguration, GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK, type GscFinalityEvidence } from '../sources/google-search-console/gsc-finality-discovery';
+import { resolveFinalizedGscSources } from './desktop-gsc-finalized-review';
+import { reportingAdvertiserDate, resolveSixReportReview } from './desktop-ads-search-reporting-review';
 import { isDeepStrictEqual } from 'node:util';
+import { fileImportIdentity, readFileImportEvidence, requireFileImportIdentity, type FileImportIdentity } from '../sources/file-import/file-import-evidence';
+
+// Sources whose reviewed file input is identity-checked at Review, Start and execution.
+const FILE_IMPORT_REVIEW_SOURCE_IDS = ['current-orders-csv', 'google-keyword-planner-csv', 'ikas-products'] as const;
 import { canExportRunEvidence } from '../core/run-export-eligibility';
 import type { RunExportSnapshot } from '../export/production-data-package-loader';
-import { requireGscPropertySelection, requireGscPropertyBinding } from '../sources/google-search-console/gsc-date-coverage';
+import { pacificDate, requireGscPropertySelection, requireGscPropertyBinding } from '../sources/google-search-console/gsc-date-coverage';
 import type {
   ReusableCollectionConfiguration,
   RunDraftOrigin,
@@ -19,6 +34,7 @@ import type {
   DesktopReviewedRunDraft,
   DesktopRunDraft,
   DesktopRunState,
+  DesktopDraftStartResult,
   DesktopSourceCard,
   DesktopWorkspaceConnectionView,
   DesktopWorkspaceView,
@@ -31,7 +47,7 @@ import {
   formatLocalReferenceDate,
   resolveDesktopDatePolicy,
 } from '../../shared/desktop-run-resolution';
-import { buildDataPackage, resolveDataPackageExportDirectory, writeDataPackage, type DataPackageInputDataset, type DataPackageRawEvidence } from '../export/data-package-exporter';
+import { buildDataPackage, createRunExportFolderName, resolveDataPackageExportDirectory, writeDataPackage, type DataPackageInputDataset, type DataPackageRawEvidence } from '../export/data-package-exporter';
 import type { DataPackage, DataPackageMode, DesktopDataPackageExportResult } from '../../shared/data-package';
 import type { WorkspaceFreshnessResult } from '../../shared/freshness';
 import type { ArtifactRecord } from '../../shared/artifact';
@@ -40,12 +56,17 @@ import { ReconciliationCoordinator } from '../core/reconciliation-coordinator';
 import { RetryPolicy } from '../core/retry-policy';
 import { RunManager } from '../core/run-manager';
 import { createSearchTermsJobContext, requireSearchTermsCustomerId, requireSearchTermsAccountBinding, resolveSearchTermsDateRange } from '../sources/google-ads/search-terms-request';
+import { GROWTH_SEARCH_TERMS_TASKS, GrowthSearchTermsPlanningError, isGrowthSearchTermsConfiguration,
+  resolveGrowthAdsCustomerId, resolveGrowthSearchTermsConfiguration, type AdsCustomerMetadataEvidence } from '../sources/google-ads/growth-search-terms-planning';
 import {
   createGoogleAdsReportingJobContext,
   googleAdsReportingContextAsJson,
+  requireGoogleAdsReportingJobContext, googleAdsReportingJobKey,
 } from '../sources/google-ads/search-reporting-request';
 import {
   createGoogleAdsChangeHistoryJobContext,
+  resolveGoogleAdsChangeHistoryConfiguration,
+  assertGoogleAdsChangeHistoryPeriod,
 } from '../sources/google-ads/google-ads-change-history-request';
 import {
   createGoogleAdsConfigurationJobContext,
@@ -85,12 +106,16 @@ import {
   serpApiContextAsJson,
   SERPAPI_TASK_ID,
 } from '../sources/serpapi/serpapi-request';
-import { createSerpApiJobPlans } from '../sources/serpapi/serpapi-job-plans';
+import { createSerpApiJobPlans, createSerpApiV2JobPlans } from '../sources/serpapi/serpapi-job-plans';
 import {
   createGoogleAnalytics4JobPlans,
 } from '../sources/google-analytics-4/google-analytics-4-job-plans';
+import { BLOG_AGENTIC_FINALIZE_PRESET_NAME, createBlogAgenticContentPreset } from '../presets/blog-agentic-content-preset';
 
 const GOOGLE_ADS_CONVERSION_DATE_TASK_ID = 'google-ads-conversion-date-performance';
+const GROWTH_ADS_ACCOUNT_SOURCE_IDS: readonly string[] = [
+  'google-ads-search-reporting', 'google-ads-configuration', 'google-ads-change-history',
+];
 const GOOGLE_ADS_CONVERSION_DATE_DATASETS = [
   'CAMPAIGN_PERFORMANCE', 'AD_GROUP_PERFORMANCE', 'KEYWORD_PERFORMANCE',
 ] as const;
@@ -118,6 +143,7 @@ export interface DesktopCredentialAvailabilityReader {
 }
 
 export interface DesktopMultiSourceControllerDependencies {
+  ikas_snapshots?: IkasProductsSnapshotStore;
   repository: DesktopMultiSourceRepository;
   readiness: DesktopReadinessReader;
   freshness?: DesktopFreshnessReader;
@@ -155,6 +181,16 @@ cancel_active_run?: (
   package_directory?: string;
   load_datasets?: (run_id: string) => Promise<Parameters<typeof buildDataPackage>[0]['datasets']>;
   load_export?: (run_id: string) => Promise<{ datasets: DataPackageInputDataset[]; raw: DataPackageRawEvidence; snapshot?: RunExportSnapshot }>;
+  load_ads_actions?: (workspace_id: string, customer_id: string, artifact_id: string) => Promise<AcceptedActionEvidence>;
+  load_ads_customer_metadata?: (workspace_id: string, customer_id: string) => Promise<AdsCustomerMetadataEvidence[]>;
+  load_ga4_property_timezone?: (workspace_id: string, property_id: string) => Promise<string>;
+  load_gsc_finality?: (workspace_id: string, site_url: string) => Promise<GscFinalityEvidence[]>;
+  authorize_gsc_discovery?: (input: {
+    workspace_id: string; site_url: string; requested_date_start: string; requested_date_end: string;
+  }) => Promise<boolean>;
+  execute_gsc_discovery?: (input: {
+    workspace_id: string; source_configuration: JsonObject; job_plans: JobPlan[];
+  }) => Promise<string>;
   open_accepted_artifact?: (artifact: ArtifactRecord) => Promise<void>;
 }
 
@@ -163,6 +199,12 @@ const asObject = (value: unknown): Record<string, unknown> => (
     ? value as Record<string, unknown>
     : {}
 );
+
+
+const hasGscFinalityScope = (config: Record<string, unknown>): boolean =>
+  [GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK].includes(String(config.task_id)) || Object.hasOwn(config, 'finality_evidence')
+  || Array.isArray(config.date_ranges) && config.date_ranges.some(range => Object.hasOwn(asObject(range), 'finality_evidence')
+    || [GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK].includes(String(asObject(range).task_id)));
 
 const includesConversionDateTask = (config: Record<string, unknown>): boolean => (
   Array.isArray(config.tasks)
@@ -488,6 +530,23 @@ const productionPlanner = (sourceId: string, config: Record<string, unknown>): J
   }
 
   if (sourceId === 'google-ads-search-reporting') {
+    if (config.task_id === SEARCH_TERMS_PERIOD_TASK_ID) {
+      if (!Array.isArray(config.jobs) || config.jobs.length !== 1) return [];
+      try {
+        const [context] = config.jobs.map(j => requireGoogleAdsReportingJobContext(j, config.customer_id as string));
+        if (context.dataset_type !== 'SEARCH_TERMS' || context.dataset_schema_version !== 2 || !('period_time_zone' in context)) return [];
+        return [{ source_id: sourceId, job_key: context.dataset_type, query_group_id: null as string | null, source_context: googleAdsReportingContextAsJson(context) }];
+      } catch { return []; }
+    }
+    if (config.task_id === ACTION_CONVERSIONS_TASK_ID) {
+      if (!Array.isArray(config.jobs) || !config.jobs.length) return [];
+      try {
+        const contexts = config.jobs.map(j => requireGoogleAdsReportingJobContext(j, config.customer_id as string));
+        if (contexts.some(c => c.dataset_schema_version !== 4)
+          || new Set(contexts.map(googleAdsReportingJobKey)).size !== contexts.length) return [];
+        return contexts.map(context => ({ source_id: sourceId, job_key: googleAdsReportingJobKey(context), query_group_id: null as string | null, source_context: googleAdsReportingContextAsJson(context) }));
+      } catch { return []; }
+    }
     if (includesConversionDateTask(config)) return [];
     const conversionDateTask = config.task_id === GOOGLE_ADS_CONVERSION_DATE_TASK_ID;
     if (conversionDateTask && (
@@ -561,6 +620,7 @@ const productionPlanner = (sourceId: string, config: Record<string, unknown>): J
     try {
       const context =
         createGoogleAdsChangeHistoryJobContext({
+          ...config,
           source_id:
             sourceId,
           dataset_type:
@@ -627,6 +687,11 @@ const productionPlanner = (sourceId: string, config: Record<string, unknown>): J
   }
 
   if (sourceId === 'google-ads-search-terms') {
+    if (isGrowthSearchTermsConfiguration(config)) {
+      if (!Array.isArray(config.jobs) || config.jobs.length !== GROWTH_SEARCH_TERMS_TASKS.length) return [];
+      return config.jobs.map((job, index) => ({ source_id: sourceId, job_key: GROWTH_SEARCH_TERMS_TASKS[index].task_id,
+        query_group_id: null as string | null, source_context: job as JsonObject }));
+    }
     const jobPlans =
       plans(
         Array.isArray(config.jobs)
@@ -650,7 +715,12 @@ const productionPlanner = (sourceId: string, config: Record<string, unknown>): J
           }),
         );
   }
+  if (sourceId === 'current-orders-csv') {
+    try { return [{ source_id: sourceId, job_key: 'current-orders-csv', query_group_id: null, source_context: createCurrentOrdersContext(config) }]; }
+    catch { return []; }
+  }
   if (sourceId === 'ikas-products') {
+    if (config.active_snapshot !== undefined) return [];
     try {
       const context =
         ikasProductsContextAsJson(
@@ -737,6 +807,9 @@ const productionPlanner = (sourceId: string, config: Record<string, unknown>): J
 };
 
 export class DesktopMultiSourceController {
+  private readonly ikasReviews = new Map<string, DesktopReviewedRunDraft>();
+  private readonly gscReviews = new Map<string, { draft: DesktopRunDraft; reviewed: DesktopReviewedRunDraft }>();
+  private readonly gscDiscoveries = new Map<string, Promise<boolean>>();
   private readonly exportingRuns = new Set<string>();
 
   private assertNotExporting(run_id: string): void {
@@ -876,7 +949,7 @@ export class DesktopMultiSourceController {
               site_url: typeof asObject(connection?.safe_metadata).site_url === 'string'
                 ? String(asObject(connection?.safe_metadata).site_url) : null,
             } : {}),
-            ...(['google-ads-search-reporting', 'google-ads-search-terms'].includes(source_id) ? {
+            ...(['google-ads-search-reporting', 'google-ads-search-terms', 'google-ads-configuration'].includes(source_id) ? {
               customer_id: typeof asObject(connection?.safe_metadata).customer_id === 'string'
                 ? String(asObject(connection?.safe_metadata).customer_id).replace(/-/gu, '')
                 : null,
@@ -907,14 +980,40 @@ export class DesktopMultiSourceController {
       );
     }
 
+    const configuration = cloneConfiguration(input.reusable_configuration);
+    const binding = asObject(sourceConfig(configuration, 'google-trends').query_group_binding);
+    // A saved copy keeps the approved input version, not its parent's identity.
+    if (binding.id === ADS_B_TRENDS_BINDING) delete binding.preset_id;
     return this.dependencies.repository.createSavedCollectionPreset({
       workspace_id: input.workspace_id,
       preset_name: input.preset_name,
-      reusable_configuration:
-        cloneConfiguration(
-          input.reusable_configuration,
-        ),
+      reusable_configuration: configuration,
     });
+  }
+
+  createBlogSixPlusOnePreset(workspace_id: string) {
+    if (!this.dependencies.repository.getWorkspace(workspace_id)) throw new Error(`Unknown Workspace: ${workspace_id}`);
+    const existing = this.listPresets(workspace_id).find((preset) => preset.preset_name === BLOG_AGENTIC_FINALIZE_PRESET_NAME);
+    const reusable_configuration = createBlogAgenticContentPreset();
+    if (existing) {
+      const expectedGa4 = { ...sourceConfig(reusable_configuration, 'google-analytics-4') };
+      delete expectedGa4.task_id;
+      if (isDeepStrictEqual(sourceConfig(existing.reusable_configuration, 'google-analytics-4'), expectedGa4)) {
+        const repaired = cloneConfiguration(existing.reusable_configuration);
+        repaired.sources = {
+          ...asJsonObjectValue(repaired.sources),
+          'google-analytics-4': { ...expectedGa4, task_id: 'google-analytics-4' },
+        };
+        return this.dependencies.repository.updateSavedCollectionPreset({
+          workspace_id,
+          preset_id: existing.preset_id,
+          preset_name: existing.preset_name,
+          reusable_configuration: repaired,
+        });
+      }
+      return existing;
+    }
+    return this.createPreset({ workspace_id, preset_name: BLOG_AGENTIC_FINALIZE_PRESET_NAME, reusable_configuration });
   }
 
   updatePreset(input: {
@@ -922,6 +1021,7 @@ export class DesktopMultiSourceController {
     preset_id: string;
     preset_name: string;
     reusable_configuration: ReusableCollectionConfiguration;
+    ikas_products_file?: string | null;
   }) {
     const workspace = this.dependencies.repository.getWorkspace(
       input.workspace_id,
@@ -933,14 +1033,28 @@ export class DesktopMultiSourceController {
       );
     }
 
-    return this.dependencies.repository.updateSavedCollectionPreset({
-      workspace_id: input.workspace_id,
-      preset_id: input.preset_id,
-      preset_name: input.preset_name,
-      reusable_configuration: cloneConfiguration(
-        input.reusable_configuration,
-      ),
-    });
+    const previous = this.dependencies.repository.getSavedCollectionPreset(input.workspace_id, input.preset_id);
+    if (!previous) throw new Error('Saved preset is unavailable.');
+    const configuration = cloneConfiguration(input.reusable_configuration);
+    const previousIkas = sourceConfig(previous.reusable_configuration, 'ikas-products');
+    const save = (snapshot?: IkasProductsSnapshot | null) => {
+      const sources = asJsonObjectValue(configuration.sources);
+      const ikas = { ...sourceConfig(configuration, 'ikas-products') };
+      delete ikas.saved_snapshot;
+      if (snapshot !== undefined) ikas.saved_snapshot = snapshot;
+      else if (Object.hasOwn(previousIkas, 'saved_snapshot')) ikas.saved_snapshot = previousIkas.saved_snapshot;
+      if (Object.keys(ikas).length) configuration.sources = { ...sources, 'ikas-products': ikas as JsonObject };
+      return this.dependencies.repository.updateSavedCollectionPreset({ workspace_id: input.workspace_id,
+        preset_id: input.preset_id, preset_name: input.preset_name, reusable_configuration: configuration });
+    };
+    if (typeof input.ikas_products_file === 'string') {
+      if (!this.dependencies.ikas_snapshots || !this.dependencies.execute_run || !included(configuration, 'ikas-products')) {
+        throw new Error('Products import is unavailable for this preset.');
+      }
+      return this.dependencies.ikas_snapshots.importFile(input.workspace_id, input.ikas_products_file,
+        this.dependencies.application_version, this.dependencies.execute_run).then(save);
+    }
+    return save(input.ikas_products_file === null ? null : undefined);
   }
 
   deletePreset(
@@ -999,26 +1113,14 @@ export class DesktopMultiSourceController {
           lastRunSettings.reusable_configuration,
         );
     }
-    const statuses =
-      await Promise.all(
-        this.sourceOrder.map(
-          async (source_id) => ({
-            source_id,
-            readiness_status:
-              (
-                await this.readinessEvaluator
-                  .getReadiness(
-                    input.workspace_id,
-                    source_id,
-                    sourceConfig(
-                      configuration,
-                      source_id,
-                    ),
-                  )
-              ).readiness_status,
-          }),
-        ),
-      );
+    if (this.dependencies.ikas_snapshots && input.origin.kind !== 'BLANK' && included(configuration, 'ikas-products')) {
+      const ikas = sourceConfig(configuration, 'ikas-products');
+      configuration = { ...configuration, sources: { ...asJsonObjectValue(configuration.sources),
+        'ikas-products': { ...ikas as JsonObject, file_path: null } } };
+    }
+    const statuses = await Promise.all(this.sourceOrder.map(async source_id => ({
+      source_id, ...await this.sourceReadiness(input.workspace_id, source_id, sourceConfig(configuration, source_id)),
+    })));
 
     return {
       workspace_id: input.workspace_id,
@@ -1032,23 +1134,288 @@ export class DesktopMultiSourceController {
     };
   }
 
+  private gscProperty(draft: DesktopRunDraft): string {
+    const page = 'google-search-console-query-page';
+    const config = sourceConfig(draft.reusable_configuration, page);
+    const includedGscSources = Object.entries(asObject(draft.reusable_configuration.sources))
+      .filter(([sourceId, value]) => sourceId.startsWith('google-search-console-') && asObject(value).included === true);
+    if (includedGscSources.length !== 1 || includedGscSources[0][0] !== page
+      || config.included !== true || Object.keys(config).some(key => !['included', 'task_id', 'site_url'].includes(key))) throw new Error('GSC finality tasks require an unsaved Review with an exact property selection.');
+    return requireGscPropertyBinding(config.site_url, asObject(this.dependencies.repository.listSourceConnections(draft.workspace_id)
+      .find(entry => entry.source_id === page)?.safe_metadata).site_url);
+  }
+
+  private async gscSources(draft: DesktopRunDraft, at: Date): Promise<JsonObject> {
+    const page = 'google-search-console-query-page';
+    const config = sourceConfig(draft.reusable_configuration, page);
+    const siteUrl = this.gscProperty(draft);
+    let sources: JsonObject;
+    if (config.task_id === GSC_FINALITY_DISCOVERY_TASK) sources = { [page]: discoveryConfiguration(siteUrl, at) };
+    else if (config.task_id === GSC_FINALIZED_REPORTS_TASK && this.dependencies.load_gsc_finality) {
+      sources = resolveFinalizedGscSources(draft.workspace_id, siteUrl, await this.dependencies.load_gsc_finality(draft.workspace_id, siteUrl), at);
+    } else throw new Error('Accepted GSC finality reader or task is unavailable.');
+    this.gscProperty(draft);
+    if (pacificDate(at) !== pacificDate(this.now())) throw new Error('Pacific calendar day changed; discover and Review again.');
+    return sources;
+  }
+
+  // Every Review (Quick Run, Home preset, editor preset, Start re-Review) enforces the same preset validation.
   async reviewDraft(draft: DesktopRunDraft): Promise<DesktopReview> {
+    const blockers = this.presetExecutionBlockers(draft);
+    let review: DesktopReview;
+    try {
+      review = await this.reviewDraftPlan(draft);
+    } catch (error) {
+      if (blockers.length === 0) throw error;
+      review = {
+        workspace: this.dependencies.repository.getWorkspace(draft.workspace_id) ?? { workspace_id: draft.workspace_id } as DesktopReview['workspace'],
+        origin: draft.origin, included_sources: [], source_cards: [], job_count: 0, can_start: false,
+        blocking_sources: [], planning_blocking_sources: [], reviewed_draft: null,
+      };
+    }
+    if (review.reviewed_draft !== null) {
+      // File inputs: capture each file's identity at Review so Start and execution refuse a changed or unavailable file.
+      const reviewedSources = asObject(review.reviewed_draft.resolved_configuration.sources);
+      let sources: JsonObject = reviewedSources as JsonObject;
+      const unavailable: string[] = [];
+      for (const sourceId of FILE_IMPORT_REVIEW_SOURCE_IDS) {
+        const config = asObject(sources[sourceId]);
+        if (typeof config.file_path !== 'string') continue;
+        try {
+          sources = { ...sources, [sourceId]: { ...config, file_evidence: await this.fileIdentity(config.file_path) } } as JsonObject;
+        } catch (error) {
+          unavailable.push(`${sourceId} file unavailable: ${error instanceof Error ? error.message : 'could not be read'}`);
+        }
+      }
+      if (unavailable.length > 0) {
+        review = { ...review, can_start: false, reviewed_draft: null,
+          planning_blocking_sources: [...new Set([...review.planning_blocking_sources, ...FILE_IMPORT_REVIEW_SOURCE_IDS.filter((id) => unavailable.some((reason) => reason.startsWith(id)))])],
+          planning_blocking_reasons: [...(review.planning_blocking_reasons ?? []), ...unavailable] };
+      } else if (sources !== reviewedSources) {
+        const reviewed: DesktopReviewedRunDraft = { ...review.reviewed_draft, resolved_configuration: { ...review.reviewed_draft.resolved_configuration, sources } };
+        review = { ...review, reviewed_draft: reviewed };
+        // The İkas Review snapshot is compared at Start; keep it identical to the reviewed object that is returned.
+        if (included(draft.reusable_configuration, 'ikas-products') && this.dependencies.ikas_snapshots) {
+          this.ikasReviews.set(draft.workspace_id, structuredClone(reviewed));
+        }
+      }
+    }
+    if (review.reviewed_draft !== null && draft.origin.kind === 'SAVED_PRESET') {
+      review = { ...review, reviewed_draft: { ...review.reviewed_draft, origin: draft.origin } };
+    }
+    if (blockers.length === 0) return review;
+    return {
+      ...review,
+      can_start: false,
+      reviewed_draft: null,
+      planning_blocking_sources: [...new Set([...review.planning_blocking_sources, ...blockers.map((blocker) => blocker.source_id)])],
+      planning_blocking_reasons: blockers.map((blocker) => `${blocker.task_id}: ${blocker.reason}`),
+    };
+  }
+
+  private async fileIdentity(filePath: string): Promise<FileImportIdentity> {
+    return fileImportIdentity((await readFileImportEvidence(filePath)).bytes);
+  }
+
+  private presetExecutionBlockers(draft: DesktopRunDraft) {
+    return this.configurationBlockers(draft.workspace_id, draft.reusable_configuration);
+  }
+
+  // Same validator for every Review and every reviewed Start, so a crafted or stale reviewed draft cannot bypass readiness.
+  private configurationBlockers(workspaceId: string, configuration: ReusableCollectionConfiguration) {
+    const connections = this.dependencies.repository.listSourceConnections(workspaceId).map((entry) => ({
+      source_id: entry.source_id,
+      customer_id: typeof asObject(entry.safe_metadata).customer_id === 'string'
+        ? String(asObject(entry.safe_metadata).customer_id).replace(/-/gu, '') : null,
+      site_url: typeof asObject(entry.safe_metadata).site_url === 'string' ? String(asObject(entry.safe_metadata).site_url) : null,
+    }));
+    const ctx: PresetTaskContext = {
+      connections,
+      query_group_ids: this.dependencies.google_trends_query_groups?.map((group) => group.query_group_id) ?? null,
+    };
+    const entries = Object.values(asObject(configuration.sources)).flatMap((value) => {
+      const config = asObject(value);
+      const task = typeof config.task_id === 'string' ? findDesktopTask(config.task_id) : undefined;
+      return task?.task_kind === 'COLLECTION' && config.included === true
+        ? [{ task: { task_id: task.task_id, source_id: task.source_id, date_policy: task.date_policy ?? null }, config: config as JsonObject }] : [];
+    });
+    return getPresetExecutionBlockers(entries, ctx);
+  }
+
+  private async reviewDraftPlan(draft: DesktopRunDraft): Promise<DesktopReview> {
+    const requestedDraft = structuredClone(draft);
+    const original = draft.reusable_configuration;
+    const managesIkas = included(original, 'ikas-products') && this.dependencies.ikas_snapshots !== undefined;
+    if (managesIkas) {
+      const config = { ...sourceConfigForReview(draft, 'ikas-products') };
+      if (Object.hasOwn(config, 'saved_snapshot')) {
+        config.file_path = null;
+        draft = { ...draft, run_scoped_inputs: { sources: {
+          ...asJsonObjectValue(draft.run_scoped_inputs?.sources), 'ikas-products': {},
+        } } };
+      }
+      if (draft.origin.kind !== 'BLANK' && !runScopedSourceConfig(draft, 'ikas-products').file_path) config.file_path = null;
+      const status = await this.ikasSnapshotStatus(draft.workspace_id, config);
+      const resolved = { ...config };
+      delete resolved.active_snapshot;
+      if (draft.origin.kind === 'SAVED_PRESET' && Object.hasOwn(config, 'saved_snapshot')) resolved.saved_preset_id = draft.origin.preset_id;
+      if (!(typeof config.file_path === 'string' && config.file_path.trim()) && status.status === 'READY') {
+        resolved.active_snapshot = status.snapshot;
+      }
+      draft = { ...draft, reusable_configuration: { ...original, sources: {
+        ...asJsonObjectValue(original.sources), 'ikas-products': resolved as JsonObject,
+      } } };
+    }
+    const review = await this.reviewDraftWithScope(draft);
+    if (managesIkas) {
+      if (review.reviewed_draft) review.reviewed_draft.reusable_configuration = cloneConfiguration(original);
+      if (review.reviewed_draft) this.ikasReviews.set(draft.workspace_id, structuredClone(review.reviewed_draft));
+      else this.ikasReviews.delete(draft.workspace_id);
+    }
+    if (this.isFinalizedGsc(requestedDraft.reusable_configuration)) {
+      if (review.reviewed_draft) this.gscReviews.set(draft.workspace_id, { draft: requestedDraft, reviewed: structuredClone(review.reviewed_draft) });
+      else this.gscReviews.delete(draft.workspace_id);
+    } else this.gscReviews.delete(draft.workspace_id);
+    return review;
+  }
+
+  private isFinalizedGsc(configuration: ReusableCollectionConfiguration): boolean {
+    const config = sourceConfig(configuration, 'google-search-console-query-page');
+    return config.included === true && config.task_id === GSC_FINALIZED_REPORTS_TASK;
+  }
+
+  private async ensureGscFinality(draft: DesktopRunDraft): Promise<boolean> {
+    if (!this.isFinalizedGsc(draft.reusable_configuration)) return false;
+    const siteUrl = this.gscProperty(draft);
+    const page = 'google-search-console-query-page';
+    const key = JSON.stringify([draft.workspace_id, siteUrl]);
+    const existing = this.gscDiscoveries.get(key);
+    if (existing) return existing;
+    const operation = (async () => {
+      try { await this.gscSources(draft, this.now()); return false; }
+      catch (error) {
+        if (!this.dependencies.authorize_gsc_discovery || !this.dependencies.execute_gsc_discovery) throw error;
+      }
+      const at = this.now();
+      const support = { ...draft, reusable_configuration: { sources: {
+        [page]: { ...sourceConfig(draft.reusable_configuration, page), task_id: GSC_FINALITY_DISCOVERY_TASK } as JsonObject,
+      } } };
+      const sources = await this.gscSources(support, at);
+      const config = sources[page] as JsonObject;
+      if ((await this.sourceReadiness(draft.workspace_id, page, config)).readiness_status !== 'READY') {
+        throw new Error('GSC discovery prerequisite is not ready; check the Workspace connection.');
+      }
+      const period = (config.date_ranges as JsonObject[])[0];
+      if (!await this.dependencies.authorize_gsc_discovery!({ workspace_id: draft.workspace_id, site_url: siteUrl,
+        requested_date_start: period.requested_date_start as string, requested_date_end: period.requested_date_end as string })) {
+        throw new Error('GSC discovery authorization was declined; finalized preset planning remains blocked.');
+      }
+      // Consent may outlive the selected property, connection readiness or Pacific day.
+      await this.gscSources(support, at);
+      if ((await this.sourceReadiness(draft.workspace_id, page, config)).readiness_status !== 'READY') {
+        throw new Error('GSC discovery readiness changed during authorization; Review again.');
+      }
+      await this.gscSources(support, at);
+      // Another accepted discovery may have arrived while consent was pending.
+      try { await this.gscSources(draft, this.now()); return false; } catch { /* Discovery is still required. */ }
+      this.gscProperty(support);
+      if (pacificDate(at) !== pacificDate(this.now())) throw new Error('GSC discovery authorization expired with the Pacific day; Review again.');
+      let runId: string;
+      try {
+        runId = await this.dependencies.execute_gsc_discovery!({ workspace_id: draft.workspace_id,
+          source_configuration: config, job_plans: this.buildPlans({ sources }, [page]) });
+      } catch (error) { throw new Error(`GSC discovery prerequisite failed: ${error instanceof Error ? error.message : 'execution unavailable'}`); }
+      try { await this.gscSources(draft, this.now()); }
+      catch { throw new Error(`GSC discovery ${runId} did not establish fresh accepted positive finality for this scope; planning remains blocked. Inspect its preserved Attempt/Validation evidence.`); }
+      return true;
+    })();
+    this.gscDiscoveries.set(key, operation);
+    try { return await operation; }
+    finally { if (this.gscDiscoveries.get(key) === operation) this.gscDiscoveries.delete(key); }
+  }
+
+  private async sourceReadiness(workspaceId: string, sourceId: string, config: Record<string, unknown>) {
+    if (sourceId === 'current-orders-csv') {
+      try {
+        const context = createCurrentOrdersContext(config);
+        if (typeof context.accepted_import_artifact_id === 'string') requireAcceptedOrdersImport(this.dependencies.repository, workspaceId, context.accepted_import_artifact_id);
+        return { readiness_status: 'READY' as DesktopReadinessStatus };
+      } catch {
+        return { readiness_status: (config.file_path === undefined && config.accepted_import_artifact_id === undefined ? 'FILE_REQUIRED' : 'CONFIGURATION_REQUIRED') as DesktopReadinessStatus };
+      }
+    }
+    if (sourceId === 'ikas-products' && this.dependencies.ikas_snapshots
+      && !(typeof config.file_path === 'string' && config.file_path.trim())) {
+      const status = await this.ikasSnapshotStatus(workspaceId, config);
+      return { readiness_status: (status.status === 'READY' ? 'READY' : status.status === 'INVALID'
+        ? 'CONFIGURATION_REQUIRED' : 'FILE_REQUIRED') as DesktopReadinessStatus,
+        ...(status.status === 'READY' ? { active_import: status.snapshot } : {}) };
+    }
+    return this.readinessEvaluator.getReadiness(workspaceId, sourceId, config);
+  }
+
+  private async ikasSnapshotStatus(workspaceId: string, config: Record<string, unknown>): Promise<IkasSnapshotStatus> {
+    if (!Object.hasOwn(config, 'saved_snapshot')) return this.dependencies.ikas_snapshots!.status(workspaceId);
+    if (config.saved_snapshot === null) return { status: 'NOT_ACTIVATED', snapshot: null };
+    try {
+      const snapshot = await this.dependencies.ikas_snapshots!.verify(workspaceId, config.saved_snapshot as IkasProductsSnapshot);
+      if (!isDeepStrictEqual(snapshot, config.saved_snapshot)) throw new Error('Saved Products reference changed.');
+      return { status: 'READY', snapshot };
+    } catch { return { status: 'INVALID', snapshot: null }; }
+  }
+
+  private async reviewDraftWithScope(draft: DesktopRunDraft): Promise<DesktopReview> {
+    const task = sourceConfig(draft.reusable_configuration, 'google-search-console-query-page').task_id;
+    if (!included(draft.reusable_configuration, 'google-search-console-query-page')
+      || !hasGscFinalityScope(sourceConfig(draft.reusable_configuration, 'google-search-console-query-page'))) return this.reviewResolvedDraft(draft);
+    try {
+      await this.ensureGscFinality(draft);
+      const at = this.now();
+      const gscSources = await this.gscSources(draft, at);
+      const sources = { ...asJsonObjectValue(draft.reusable_configuration.sources), ...gscSources };
+      const result = await this.reviewResolvedDraft({ ...draft, reusable_configuration: { ...draft.reusable_configuration, sources } });
+      requireGscPropertyBinding(sourceConfig(draft.reusable_configuration, 'google-search-console-query-page').site_url,
+        asObject(this.dependencies.repository.listSourceConnections(draft.workspace_id).find(entry => entry.source_id === 'google-search-console-query-page')?.safe_metadata).site_url);
+      if (pacificDate(at) !== pacificDate(this.now())) throw new Error('Pacific day changed during readiness; Review again.');
+      return { ...result, reviewed_draft: result.can_start ? {
+        ...result.reviewed_draft,
+        workspace_id: draft.workspace_id,
+        resolved_configuration: result.reviewed_draft?.resolved_configuration
+          ?? cloneConfiguration({ ...draft.reusable_configuration, sources }),
+        task_id: task === GSC_FINALITY_DISCOVERY_TASK ? GSC_FINALITY_DISCOVERY_TASK : null,
+        source_id: task === GSC_FINALITY_DISCOVERY_TASK ? 'google-search-console-query-page' : null,
+        included_sources: result.included_sources,
+        reference_date: pacificDate(at),
+        resolved_at: at.toISOString(),
+        reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+      } : null };
+    } catch (error) {
+      const result = await this.reviewResolvedDraft(draft);
+      return { ...result, can_start: false, reviewed_draft: null, planning_blocking_sources: ['google-search-console-query-page'],
+        planning_blocking_reasons: [error instanceof Error ? error.message : 'GSC finality Review is unavailable.'] };
+    }
+  }
+
+  private async verifyGscIntent(reviewed: DesktopReviewedRunDraft): Promise<void> {
+    const input = sourceConfig(reviewed.reusable_configuration, 'google-search-console-query-page');
+    if (!(input.included === true && hasGscFinalityScope(input)) && !Object.values(asObject(reviewed.resolved_configuration.sources)).some(value => asObject(value).included === true && hasGscFinalityScope(asObject(value)))) return;
+    const at = new Date(reviewed.resolved_at);
+    if (reviewed.reference_date !== pacificDate(at) || at.getTime() > this.now().getTime()) throw new Error('Invalid GSC Review clock.');
+    const expected = await this.gscSources({ workspace_id: reviewed.workspace_id, origin: { kind: 'BLANK' }, source_cards: [], reusable_configuration: reviewed.reusable_configuration }, at);
+    const actualGscSources = Object.fromEntries(Object.entries(asObject(reviewed.resolved_configuration.sources))
+      .filter(([sourceId, value]) => sourceId.startsWith('google-search-console-') && asObject(value).included === true));
+    if (!isDeepStrictEqual(expected, actualGscSources) || Object.keys(expected).some(sourceId => !reviewed.included_sources.includes(sourceId))
+      || reviewed.source_id !== (input.task_id === GSC_FINALITY_DISCOVERY_TASK ? 'google-search-console-query-page' : null)
+      || reviewed.task_id !== (input.task_id === GSC_FINALITY_DISCOVERY_TASK ? GSC_FINALITY_DISCOVERY_TASK : null)) throw new Error('GSC property, proof, dates or Job identities changed; Review again.');
+  }
+
+  private async reviewResolvedDraft(draft: DesktopRunDraft): Promise<DesktopReview> {
     const workspace = this.dependencies.repository.getWorkspace(draft.workspace_id);
     if (!workspace) throw new Error(`Unknown Workspace: ${draft.workspace_id}`);
-    const statuses = await Promise.all(this.sourceOrder.map(async (source_id) => ({
-      source_id,
-      readiness_status: included(draft.reusable_configuration, source_id)
-        ? (
-          await this.readinessEvaluator.getReadiness(
-            draft.workspace_id,
-            source_id,
-            sourceConfigForReview(
-              draft,
-              source_id,
-            ),
-          )
-        ).readiness_status
-        : 'READY' as DesktopReadinessStatus,
+    const statuses = await Promise.all(this.sourceOrder.map(async source_id => ({
+      source_id, ...(included(draft.reusable_configuration, source_id)
+        ? await this.sourceReadiness(draft.workspace_id, source_id, sourceConfigForReview(draft, source_id))
+        : { readiness_status: 'READY' as DesktopReadinessStatus }),
     })));
     const cards = this.buildCards(draft.workspace_id, draft.reusable_configuration, statuses);
     const includedSources = cards.filter((card) => card.included).map((card) => card.source_id);
@@ -1084,7 +1451,7 @@ export class DesktopMultiSourceController {
         resolvedAt,
       );
 
-    const executionConfiguration =
+    let executionConfiguration =
       reviewedDraft
         ?.resolved_configuration
       ?? this
@@ -1092,6 +1459,113 @@ export class DesktopMultiSourceController {
           draft,
           resolvedAt,
         );
+
+    let growthSearchTermsBlocker: string | null = null;
+    const growthAdsConfig = sourceConfig(draft.reusable_configuration, 'google-ads-search-terms');
+    const growthSearchTerms = includedSources.includes('google-ads-search-terms') && isGrowthSearchTermsConfiguration(growthAdsConfig);
+    if (growthSearchTerms) {
+      let resolvedAds: JsonObject;
+      try { resolvedAds = await this.resolveGrowthSearchTerms(draft.workspace_id, growthAdsConfig, resolvedAt); }
+      catch (error) {
+        growthSearchTermsBlocker = error instanceof GrowthSearchTermsPlanningError ? error.message
+          : 'Growth Search Terms customer metadata or explicit account scope could not be verified.';
+        resolvedAds = { ...growthAdsConfig as JsonObject, jobs: [] };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: {
+        ...asJsonObjectValue(executionConfiguration.sources), 'google-ads-search-terms': resolvedAds,
+      } };
+    }
+
+    const calendarWindowBlockers: string[] = [];
+    const blogAdsConfig = sourceConfig(draft.reusable_configuration, 'google-ads-search-terms');
+    if (includedSources.includes('google-ads-search-terms') && !growthSearchTerms
+      && blogAdsConfig.task_id === 'google-ads-search-terms-30-days') {
+      let resolvedAds: JsonObject;
+      try { resolvedAds = await this.resolveBlogSearchTerms(draft.workspace_id, blogAdsConfig, resolvedAt); }
+      catch (error) {
+        calendarWindowBlockers.push(error instanceof Error ? error.message : 'Advertiser timezone could not be resolved.');
+        resolvedAds = { ...asJsonObjectValue(asJsonObjectValue(executionConfiguration.sources)['google-ads-search-terms']), jobs: [] };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: {
+        ...asJsonObjectValue(executionConfiguration.sources), 'google-ads-search-terms': resolvedAds,
+      } };
+    }
+    const blogGa4Config = sourceConfig(draft.reusable_configuration, 'google-analytics-4');
+    if (includedSources.includes('google-analytics-4') && blogGa4Config.date_policy !== undefined) {
+      let resolvedGa4: JsonObject;
+      try { resolvedGa4 = await this.resolveBlogGa4Window(draft.workspace_id,
+        sourceConfig(executionConfiguration, 'google-analytics-4'), resolvedAt); }
+      catch (error) {
+        calendarWindowBlockers.push(error instanceof Error ? error.message : 'GA4 property timezone could not be resolved.');
+        resolvedGa4 = { ...sourceConfig(executionConfiguration, 'google-analytics-4'), start_date: null, end_date: null };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: {
+        ...asJsonObjectValue(executionConfiguration.sources), 'google-analytics-4': resolvedGa4,
+      } };
+    }
+
+    const reportingId = 'google-ads-search-reporting';
+    const actionTask = includedSources.includes(reportingId)
+      && sourceConfig(draft.reusable_configuration, reportingId).task_id === ACTION_CONVERSIONS_TASK_ID;
+    let actionBlocker: string | null = null;
+    if (actionTask) {
+      let actionConfig: JsonObject;
+      try {
+        if (includedSources.length !== 1) throw new Error('Action-specific reporting must be the only source in its Review.');
+        actionConfig = await this.resolveActionReports(draft.workspace_id, sourceConfig(draft.reusable_configuration, reportingId), resolvedAt);
+      } catch (error) {
+        actionBlocker = error instanceof Error ? error.message : 'Accepted action evidence could not be verified.';
+        actionConfig = { included: true, task_id: ACTION_CONVERSIONS_TASK_ID, jobs: [] };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: { ...asJsonObjectValue(executionConfiguration.sources), [reportingId]: actionConfig } };
+    }
+    const sixReportTask = includedSources.includes(reportingId)
+      && isGoogleAdsSixReportsTask(sourceConfig(draft.reusable_configuration, reportingId).task_id);
+    let sixReportBlocker: string | null = null;
+    if (sixReportTask) {
+      let reporting: JsonObject;
+      try {
+        if (includedSources.length !== 1) throw new Error('Six SEARCH reports require a separate unsaved Review.');
+        reporting = await this.resolveSixReports(draft.workspace_id, sourceConfig(draft.reusable_configuration, reportingId), resolvedAt);
+      } catch (error) {
+        sixReportBlocker = error instanceof Error ? error.message : 'Six SEARCH reports could not be verified; Review again.';
+        reporting = { included: true, jobs: [] };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: {
+        ...asJsonObjectValue(executionConfiguration.sources), [reportingId]: reporting,
+      } };
+    }
+
+    const periodTask = includedSources.includes(reportingId)
+      && sourceConfig(draft.reusable_configuration, reportingId).task_id === SEARCH_TERMS_PERIOD_TASK_ID;
+    let periodBlocker: string | null = null;
+    if (periodTask) {
+      let period: JsonObject;
+      try {
+        if (includedSources.length !== 1) throw new Error('Search Terms explicit period must be the only source in its Review.');
+        period = await this.resolveSearchTermsPeriodReports(draft.workspace_id, sourceConfig(draft.reusable_configuration, reportingId), resolvedAt);
+      } catch (error) {
+        periodBlocker = error instanceof Error ? error.message : 'Search Terms explicit period could not be verified; Review again.';
+        period = { included: true, task_id: SEARCH_TERMS_PERIOD_TASK_ID, jobs: [] };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: {
+        ...asJsonObjectValue(executionConfiguration.sources), [reportingId]: period,
+      } };
+    }
+
+    const changeHistoryId = 'google-ads-change-history';
+    let changeHistoryBlocker: string | null = null;
+    if (includedSources.includes(changeHistoryId)) {
+      let history: JsonObject;
+      try { history = await this.resolveChangeHistory(draft.workspace_id, sourceConfig(draft.reusable_configuration, changeHistoryId), resolvedAt); }
+      catch (error) {
+        changeHistoryBlocker = error instanceof Error ? error.message : 'Change History metadata or dates could not be verified; Review again.';
+        history = { included: true, jobs: [] };
+      }
+      executionConfiguration = { ...executionConfiguration, sources: {
+        ...asJsonObjectValue(executionConfiguration.sources), [changeHistoryId]: history,
+      } };
+    }
 
     const plans =
       this.buildPlans(
@@ -1106,6 +1580,7 @@ export class DesktopMultiSourceController {
             plan.source_id,
         ),
       );
+    if (sourceConfig(executionConfiguration, 'ikas-products').active_snapshot !== undefined) plannedSourceIds.add('ikas-products');
 
     const growthSourceIds = [
       'google-ads-search-reporting',
@@ -1257,31 +1732,99 @@ export class DesktopMultiSourceController {
       ...(conversionDateBlocker === null ? {} : {
         planning_blocking_reasons: [conversionDateBlocker],
       }),
+      ...(growthSearchTermsBlocker === null ? {} : {
+        planning_blocking_reasons: [...(conversionDateBlocker === null ? [] : [conversionDateBlocker]), growthSearchTermsBlocker],
+      }),
+      ...(changeHistoryBlocker === null ? {} : {
+        planning_blocking_reasons: [conversionDateBlocker, growthSearchTermsBlocker, changeHistoryBlocker].filter((reason): reason is string => reason !== null),
+      }),
+      ...(sixReportBlocker === null ? {} : { planning_blocking_reasons: [sixReportBlocker] }),
+      ...(calendarWindowBlockers.length === 0 ? {} : { planning_blocking_reasons: [
+        ...(growthSearchTermsBlocker === null ? [] : [growthSearchTermsBlocker]),
+        ...(changeHistoryBlocker === null ? [] : [changeHistoryBlocker]),
+        ...(sixReportBlocker === null ? [] : [sixReportBlocker]), ...calendarWindowBlockers,
+      ] }),
+      ...(actionBlocker === null ? {} : { planning_blocking_reasons: [actionBlocker] }),
+      ...(periodBlocker === null ? {} : { planning_blocking_reasons: [periodBlocker] }),
       reviewed_draft:
-        includedSources.length > 1
+        actionTask ? actionBlocker === null && canStart ? {
+          workspace_id: draft.workspace_id, task_id: ACTION_CONVERSIONS_TASK_ID, source_id: reportingId,
+          included_sources: includedSources, reference_date: sourceConfig(executionConfiguration, reportingId).reference_date as string,
+          resolved_at: resolvedAt.toISOString(), reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+          resolved_configuration: cloneConfiguration(executionConfiguration),
+        } : null : sixReportTask ? sixReportBlocker === null ? {
+          workspace_id: draft.workspace_id, task_id: sourceConfig(draft.reusable_configuration, reportingId).task_id as string, source_id: reportingId,
+          included_sources: includedSources, reference_date: sourceConfig(executionConfiguration, reportingId).reference_date as string,
+          resolved_at: resolvedAt.toISOString(), reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+          resolved_configuration: cloneConfiguration(executionConfiguration),
+        } : null : periodTask ? periodBlocker === null && canStart ? {
+          workspace_id: draft.workspace_id, task_id: SEARCH_TERMS_PERIOD_TASK_ID, source_id: reportingId,
+          included_sources: includedSources, reference_date: sourceConfig(executionConfiguration, reportingId).reference_date as string,
+          resolved_at: resolvedAt.toISOString(), reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+          resolved_configuration: cloneConfiguration(executionConfiguration),
+        } : null : includedSources.length > 1
           ? multiSourceReviewedDraft
-          : reviewedDraft,
+          : growthSearchTerms && canStart ? {
+              workspace_id: draft.workspace_id, task_id: null, source_id: 'google-ads-search-terms',
+              included_sources: includedSources, reference_date: sourceConfig(executionConfiguration, 'google-ads-search-terms').reference_date as string,
+              resolved_at: resolvedAt.toISOString(), reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+              resolved_configuration: cloneConfiguration(executionConfiguration),
+            }
+          : includedSources.includes(changeHistoryId) ? canStart ? {
+              workspace_id: draft.workspace_id, task_id: changeHistoryId, source_id: changeHistoryId,
+              included_sources: includedSources, reference_date: sourceConfig(executionConfiguration, changeHistoryId).reference_date as string,
+              resolved_at: resolvedAt.toISOString(), reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+              resolved_configuration: cloneConfiguration(executionConfiguration),
+            } : null : reviewedDraft,
     };
+  }
+
+  private async renewGscReviewAtStart(draft: DesktopReviewedRunDraft): Promise<DesktopReview | null> {
+    if (!this.dependencies.authorize_gsc_discovery || !this.dependencies.execute_gsc_discovery) return null;
+    const issued = this.gscReviews.get(draft.workspace_id);
+    if (!issued && !this.isFinalizedGsc(draft.reusable_configuration)) return null;
+    // The saved-preset origin is additive Run metadata, not reviewed scope; it is excluded from the frozen-intent comparison.
+    const withoutOrigin = (value: DesktopReviewedRunDraft): DesktopReviewedRunDraft => ({ ...value, origin: undefined });
+    if (!issued || !isDeepStrictEqual(withoutOrigin(issued.reviewed), withoutOrigin(draft))) throw new Error('GSC frozen Review intent changed or was not issued in this session; Review again.');
+    const refreshed = await this.ensureGscFinality(issued.draft);
+    const expected = await this.gscSources(issued.draft, this.now());
+    const actual = Object.fromEntries(Object.entries(asObject(draft.resolved_configuration.sources))
+      .filter(([id, value]) => id.startsWith('google-search-console-') && asObject(value).included === true));
+    return refreshed || !isDeepStrictEqual(expected, actual) ? this.reviewDraft(issued.draft) : null;
   }
 
   async startDraft(
     draft:
       DesktopRunDraft
       | DesktopReviewedRunDraft,
-  ): Promise<DesktopRunState> {
+  ): Promise<DesktopDraftStartResult> {
     if (
       'resolved_configuration'
       in draft
     ) {
+      const renewed = await this.renewGscReviewAtStart(draft);
+      if (renewed) return { review_required: renewed };
       return this.startReviewedDraft(
         draft,
       );
     }
 
+    if (this.gscReviews.has(draft.workspace_id) && this.dependencies.authorize_gsc_discovery && this.dependencies.execute_gsc_discovery
+      && Object.entries(asObject(draft.reusable_configuration.sources)).some(([id, value]) => id.startsWith('google-search-console-') && asObject(value).included === true)) {
+      throw new Error('GSC requires the issued frozen Review intent before Start; Review again.');
+    }
+    if (Object.values(asObject(draft.reusable_configuration.sources)).some(value => asObject(value).included === true && hasGscFinalityScope(asObject(value)))) throw new Error('GSC requires the exact frozen Review intent before Start.');
     const review = await this.reviewDraft(draft);
     if (!review.can_start) throw new Error(`Run cannot start; included sources are not ready: ${review.blocking_sources.join(', ') || 'no source selected'}.`);
-    if (review.included_sources.includes('google-keyword-planner')) {
-      if (review.reviewed_draft === null) throw new Error('Keyword Planner requires a valid reviewed account and scope.');
+    if (review.reviewed_draft?.task_id === ACTION_CONVERSIONS_TASK_ID
+      || isGoogleAdsSixReportsTask(review.reviewed_draft?.task_id)
+      || sourceConfig(review.reviewed_draft?.resolved_configuration ?? {}, 'ikas-products').active_snapshot !== undefined
+      || review.included_sources.includes('google-keyword-planner')
+      || review.included_sources.includes('google-ads-change-history')
+      || review.included_sources.length > 1 && review.included_sources.some(id => GROWTH_ADS_ACCOUNT_SOURCE_IDS.includes(id))
+      || review.included_sources.includes('google-ads-search-terms')
+        && isGrowthSearchTermsConfiguration(sourceConfig(draft.reusable_configuration, 'google-ads-search-terms'))) {
+      if (review.reviewed_draft === null) throw new Error('Managed source planning requires a valid reviewed account and scope.');
       return this.startReviewedDraft(review.reviewed_draft);
     }
 
@@ -1297,10 +1840,15 @@ export class DesktopMultiSourceController {
         review.included_sources,
       );
 
+    // Additive: records which saved collection started this Run so Collections can list its Runs after reopening.
+    const collectionOrigin = review.origin.kind === 'SAVED_PRESET'
+      ? { collection_origin: { kind: 'SAVED_PRESET', preset_id: review.origin.preset_id } }
+      : {};
     const configurationSnapshot = {
       ...cloneConfiguration(
         executionConfiguration,
       ),
+      ...collectionOrigin,
       resolved_at:
         this.now().toISOString(),
       workspace_id:
@@ -1314,7 +1862,8 @@ export class DesktopMultiSourceController {
       job_plans: plans,
     });
     if (this.dependencies.execute_run) {
-      void this.dependencies.execute_run(reserved.run.run_id).catch(() => {
+      void this.dependencies.execute_run(reserved.run.run_id).catch((error: unknown) => {
+        console.error('Run execution stopped.', reserved.run.run_id, error instanceof Error ? error.name : 'UnknownError');
         // Core persistence remains authoritative; renderer reads persisted state.
       });
     }
@@ -1332,7 +1881,7 @@ export class DesktopMultiSourceController {
   private async startReviewedDraft(
     reviewedDraft:
       DesktopReviewedRunDraft,
-  ): Promise<DesktopRunState> {
+  ): Promise<DesktopDraftStartResult> {
     const workspace =
       this.dependencies.repository
         .getWorkspace(
@@ -1354,7 +1903,9 @@ export class DesktopMultiSourceController {
       const singleSource = reviewedDraft.included_sources.length === 1;
       const expected = this.resolveReviewedDraft({
         workspace_id: reviewedDraft.workspace_id,
-        origin: { kind: 'BLANK' },
+        origin: typeof asObject(resolvedTrends.query_group_binding).preset_id === 'string'
+          ? { kind: 'SAVED_PRESET', preset_id: asObject(resolvedTrends.query_group_binding).preset_id as string }
+          : { kind: 'BLANK' },
         source_cards: [],
         reusable_configuration: singleSource ? reviewedDraft.reusable_configuration
           : { sources: { 'google-trends': reusableTrends } },
@@ -1367,35 +1918,11 @@ export class DesktopMultiSourceController {
       }
     }
 
-    const statuses =
-      await Promise.all(
-        this.sourceOrder.map(
-          async (sourceId) => ({
-            source_id:
-              sourceId,
-            readiness_status:
-              included(
-                reviewedDraft
-                  .resolved_configuration,
-                sourceId,
-              )
-                ? (
-                    await this
-                      .readinessEvaluator
-                      .getReadiness(
-                        reviewedDraft.workspace_id,
-                        sourceId,
-                        sourceConfig(
-                          reviewedDraft
-                            .resolved_configuration,
-                          sourceId,
-                        ),
-                      )
-                  ).readiness_status
-                : 'READY' as DesktopReadinessStatus,
-          }),
-        ),
-      );
+    const statuses = await Promise.all(this.sourceOrder.map(async source_id => ({
+      source_id, ...(included(reviewedDraft.resolved_configuration, source_id)
+        ? await this.sourceReadiness(reviewedDraft.workspace_id, source_id, sourceConfig(reviewedDraft.resolved_configuration, source_id))
+        : { readiness_status: 'READY' as DesktopReadinessStatus }),
+    })));
 
     const cards =
       this.buildCards(
@@ -1495,7 +2022,19 @@ export class DesktopMultiSourceController {
     const adsSourceId = 'google-ads-search-terms';
     const reusableAds = asJsonObjectValue(asJsonObjectValue(reviewedDraft.reusable_configuration.sources)[adsSourceId]);
     const resolvedAds = sourceConfig(reviewedDraft.resolved_configuration, adsSourceId);
-    if (included(reviewedDraft.resolved_configuration, adsSourceId)
+    if ((included(reviewedDraft.reusable_configuration, adsSourceId) || includedSources.includes(adsSourceId))
+      && (isGrowthSearchTermsConfiguration(reusableAds) || isGrowthSearchTermsConfiguration(resolvedAds))) {
+      const expected = await this.resolveGrowthSearchTerms(reviewedDraft.workspace_id, reusableAds, new Date(reviewedDraft.resolved_at));
+      if (!includedSources.includes(adsSourceId) || !isDeepStrictEqual(expected, resolvedAds)) {
+        throw new Error('Reviewed Growth Search Terms metadata, account or scope changed; Review again before Start.');
+      }
+    } else if (includedSources.includes(adsSourceId) && reusableAds.task_id === 'google-ads-search-terms-30-days') {
+      const expected = await this.resolveBlogSearchTerms(reviewedDraft.workspace_id, reusableAds, new Date(reviewedDraft.resolved_at));
+      if (!isDeepStrictEqual(expected, resolvedAds)
+        || reportingAdvertiserDate(this.now(), expected.time_zone as string) !== expected.reference_date) {
+        throw new Error('Reviewed Blog Search Terms account, advertiser timezone or 30-day scope changed; Review again.');
+      }
+    } else if (included(reviewedDraft.resolved_configuration, adsSourceId)
       && (typeof reusableAds.task_id === 'string' || typeof resolvedAds.task_id === 'string'
         || reviewedDraft.source_id === adsSourceId && reviewedDraft.task_id !== null)) {
       const expected = this.resolveReviewedDraft({
@@ -1509,6 +2048,78 @@ export class DesktopMultiSourceController {
           || reviewedDraft.task_id !== expected.task_id || reviewedDraft.reference_date !== expected.reference_date)) {
         throw new Error('Reviewed Search Terms account or scope changed or is invalid; Review again before Start.');
       }
+    }
+
+    const reusableGa4 = sourceConfig(reviewedDraft.reusable_configuration, 'google-analytics-4');
+    if (includedSources.includes('google-analytics-4') && reusableGa4.date_policy !== undefined) {
+      const expected = await this.resolveBlogGa4Window(reviewedDraft.workspace_id,
+        sourceConfig(reviewedDraft.resolved_configuration, 'google-analytics-4'), new Date(reviewedDraft.resolved_at));
+      const resolvedGa4 = sourceConfig(reviewedDraft.resolved_configuration, 'google-analytics-4');
+      if (expected.time_zone !== resolvedGa4.time_zone || expected.reference_date !== resolvedGa4.reference_date
+        || expected.start_date !== resolvedGa4.start_date || expected.end_date !== resolvedGa4.end_date
+        || reportingAdvertiserDate(this.now(), expected.time_zone as string) !== expected.reference_date) {
+        throw new Error('Reviewed GA4 property timezone or 28-day scope changed; Review again before Start.');
+      }
+    }
+
+    const reportingId = 'google-ads-search-reporting';
+    const reusableReporting = sourceConfig(reviewedDraft.reusable_configuration, reportingId);
+    const resolvedReporting = sourceConfig(reviewedDraft.resolved_configuration, reportingId);
+    const actionTask = [reviewedDraft.task_id, reusableReporting.task_id, resolvedReporting.task_id].includes(ACTION_CONVERSIONS_TASK_ID);
+    if (actionTask) {
+      const expected = await this.resolveActionReports(reviewedDraft.workspace_id, reusableReporting, new Date(reviewedDraft.resolved_at));
+      if (includedSources.length !== 1 || includedSources[0] !== reportingId || reviewedDraft.source_id !== reportingId
+        || reviewedDraft.task_id !== ACTION_CONVERSIONS_TASK_ID || reviewedDraft.reference_date !== expected.reference_date
+        || !isDeepStrictEqual(expected, resolvedReporting)) throw new Error('Reviewed action metadata, account, windows, actions or date basis changed; Review again before Start.');
+    }
+    const readinessBlockers = this.configurationBlockers(reviewedDraft.workspace_id, reviewedDraft.reusable_configuration);
+    if (readinessBlockers.length > 0) {
+      throw new Error(`Run cannot start: ${readinessBlockers.map((blocker) => `${blocker.task_id}: ${blocker.reason}`).join('; ')}. Review again.`);
+    }
+    for (const sourceId of FILE_IMPORT_REVIEW_SOURCE_IDS) {
+      const config = sourceConfig(reviewedDraft.resolved_configuration, sourceId);
+      if (typeof config.file_path !== 'string' || config.file_evidence === undefined) continue;
+      const expected = requireFileImportIdentity(config.file_evidence);
+      const current = await this.fileIdentity(config.file_path).catch(() => {
+        throw new Error(`Reviewed ${sourceId} file is unavailable; Review again before Start.`);
+      });
+      if (!isDeepStrictEqual(current, expected)) throw new Error(`Reviewed ${sourceId} file changed after Review; Review again before Start.`);
+    }
+    const sixReportTask = isGoogleAdsSixReportsTask(reviewedDraft.task_id)
+      || isGoogleAdsSixReportsTask(reusableReporting.task_id)
+      || isGoogleAdsSixReportsTask(resolvedReporting.task_id)
+      || resolvedReporting.metadata_evidence !== undefined;
+    if (sixReportTask) {
+      const expected = await this.resolveSixReports(reviewedDraft.workspace_id, reusableReporting, new Date(reviewedDraft.resolved_at));
+      if (includedSources.length !== 1 || includedSources[0] !== reportingId || reviewedDraft.source_id !== reportingId
+        || reviewedDraft.task_id !== expected.task_id || reviewedDraft.reference_date !== expected.reference_date
+        || !isDeepStrictEqual(expected, resolvedReporting)) {
+        throw new Error('Reviewed six SEARCH reports account, dates, queries or Job identities changed; Review again before Start.');
+      }
+    }
+
+    if (
+      [reviewedDraft.task_id, reusableReporting.task_id, resolvedReporting.task_id].includes(SEARCH_TERMS_PERIOD_TASK_ID)
+    ) {
+      const expected = await this.resolveSearchTermsPeriodReports(reviewedDraft.workspace_id, reusableReporting, new Date(reviewedDraft.resolved_at));
+      if (includedSources.length !== 1 || includedSources[0] !== reportingId || reviewedDraft.source_id !== reportingId
+        || reviewedDraft.task_id !== SEARCH_TERMS_PERIOD_TASK_ID || reviewedDraft.reference_date !== expected.reference_date
+        || !isDeepStrictEqual(expected, resolvedReporting)) throw new Error('Reviewed Search Terms explicit period changed; Review again before Start.');
+      if (resolvedReporting.customer_id !== this.reportingAccount(reviewedDraft.workspace_id)
+        || reportingAdvertiserDate(this.now(), resolvedReporting.time_zone as string) !== reviewedDraft.reference_date) {
+        throw new Error('Reviewed Search Terms period account or advertiser day expired; Review again before Start.');
+      }
+    }
+
+    let changeHistoryContext: ReturnType<typeof createGoogleAdsChangeHistoryJobContext> | null = null;
+    if (includedSources.includes('google-ads-change-history')) {
+      const id = 'google-ads-change-history';
+      const expected = await this.resolveChangeHistory(reviewedDraft.workspace_id,
+        sourceConfig(reviewedDraft.reusable_configuration, id), new Date(reviewedDraft.resolved_at));
+      if (!isDeepStrictEqual(expected, sourceConfig(reviewedDraft.resolved_configuration, id))) {
+        throw new Error('Reviewed Change History dates, metadata or account changed; Review again before Start.');
+      }
+      changeHistoryContext = createGoogleAdsChangeHistoryJobContext(sourceConfig(reviewedDraft.resolved_configuration, id));
     }
 
     const plans =
@@ -1564,7 +2175,7 @@ export class DesktopMultiSourceController {
         (sourceId) =>
           !plannedSourceIds.has(
             sourceId,
-          ),
+          ) && !(sourceId === 'ikas-products' && sourceConfig(reviewedDraft.resolved_configuration, sourceId).active_snapshot !== undefined),
       );
 
     const startBlockingSources = [
@@ -1741,6 +2352,54 @@ export class DesktopMultiSourceController {
         'Search Term';
     }
 
+    if (includedSources.length > 1) {
+      for (const sourceId of includedSources.filter(id => GROWTH_ADS_ACCOUNT_SOURCE_IDS.includes(id))) {
+        const expected = this.resolveGrowthAdsAccount(reviewedDraft.workspace_id,
+          sourceConfig(reviewedDraft.reusable_configuration, sourceId).customer_id);
+        if (sourceConfig(reviewedDraft.resolved_configuration, sourceId).customer_id !== expected) {
+          throw new Error('Reviewed Growth Ads account changed or does not match the Workspace connection; Review again before Start.');
+        }
+      }
+    }
+
+    if (changeHistoryContext !== null) {
+      if (changeHistoryContext.customer_id !== this.resolveGrowthAdsAccount(reviewedDraft.workspace_id,
+        sourceConfig(reviewedDraft.reusable_configuration, 'google-ads-change-history').customer_id)) {
+        throw new Error('Reviewed Change History account changed; Review again before Start.');
+      }
+      assertGoogleAdsChangeHistoryPeriod(changeHistoryContext, this.now());
+    }
+
+    if (actionTask && (resolvedReporting.customer_id !== this.reportingAccount(reviewedDraft.workspace_id)
+      || reportingAdvertiserDate(this.now(), resolvedReporting.time_zone as string) !== reviewedDraft.reference_date)) {
+      throw new Error('Reviewed action-report advertiser day or account changed; Review again before Start.');
+    }
+    if (sixReportTask && (resolvedReporting.customer_id !== this.reportingAccount(reviewedDraft.workspace_id)
+      || reportingAdvertiserDate(this.now(), resolvedReporting.time_zone as string) !== reviewedDraft.reference_date)) {
+      throw new Error('Reviewed six SEARCH reports account or advertiser day expired; Review again before Start.');
+    }
+
+    // The saved-preset origin is additive Run metadata stamped after the İkas Review is stored; compare scope without it.
+    const withoutOrigin = (value: DesktopReviewedRunDraft | undefined) => (value === undefined ? undefined : { ...value, origin: undefined as unknown });
+    if (included(reviewedDraft.reusable_configuration, 'ikas-products') && this.dependencies.ikas_snapshots
+      && !isDeepStrictEqual(withoutOrigin(this.ikasReviews.get(reviewedDraft.workspace_id)), withoutOrigin(reviewedDraft))) {
+      throw new Error('Products import Review changed or is unavailable; Review again.');
+    }
+    const reusedIkas = sourceConfig(reviewedDraft.resolved_configuration, 'ikas-products').active_snapshot;
+    if (reusedIkas !== undefined) {
+      const config = sourceConfig(reviewedDraft.resolved_configuration, 'ikas-products');
+      const status = await this.ikasSnapshotStatus(reviewedDraft.workspace_id, config);
+      if (status.status !== 'READY' || !isDeepStrictEqual(status.snapshot, reusedIkas)) throw new Error('Saved Products import changed or is unavailable; Review again.');
+      if (typeof config.saved_preset_id === 'string') {
+        const preset = this.dependencies.repository.getSavedCollectionPreset(reviewedDraft.workspace_id, config.saved_preset_id);
+        if (!preset || !isDeepStrictEqual(sourceConfig(preset.reusable_configuration, 'ikas-products').saved_snapshot, config.saved_snapshot)) {
+          throw new Error('Preset Products selection changed; Review again.');
+        }
+      }
+    }
+    const renewedGsc = await this.renewGscReviewAtStart(reviewedDraft);
+    if (renewedGsc) return { review_required: renewedGsc };
+    await this.verifyGscIntent(reviewedDraft);
     const reserved =
       this.dependencies.repository
         .reserveRunFromJobPlans({
@@ -1750,7 +2409,10 @@ export class DesktopMultiSourceController {
             this.dependencies
               .application_version,
           configuration_snapshot:
-            configurationSnapshot,
+            reviewedDraft.origin?.kind === 'SAVED_PRESET'
+              && this.dependencies.repository.getSavedCollectionPreset(reviewedDraft.workspace_id, reviewedDraft.origin.preset_id)
+              ? { ...configurationSnapshot, collection_origin: { kind: 'SAVED_PRESET', preset_id: reviewedDraft.origin.preset_id } }
+              : configurationSnapshot,
           reusable_configuration:
             cloneConfiguration(
               reviewedDraft
@@ -1767,7 +2429,8 @@ export class DesktopMultiSourceController {
         .execute_run(
           reserved.run.run_id,
         )
-        .catch(() => {
+        .catch((error: unknown) => {
+          console.error('Run execution stopped.', reserved.run.run_id, error instanceof Error ? error.name : 'UnknownError');
           // Core persistence remains authoritative;
           // renderer reads persisted state.
         });
@@ -2418,7 +3081,7 @@ export class DesktopMultiSourceController {
       const parent = select_parent ? await select_parent() : undefined;
       if (parent === null) return null;
       const exportRoot = parent === undefined ? `${this.dependencies.package_directory}/${run_id}/exports`
-        : await resolveDataPackageExportDirectory(parent, `${run_id}/exports`, this.dependencies.package_directory);
+        : await resolveDataPackageExportDirectory(parent, `${createRunExportFolderName(run)}/exports`, this.dependencies.package_directory);
       const loaded = this.dependencies.load_export ? await this.dependencies.load_export(run_id) : undefined;
       if (!loaded && !this.dependencies.load_datasets) throw new Error('Data Package dataset loading is unavailable.');
       const datasets = loaded?.datasets ?? await this.dependencies.load_datasets!(run_id);
@@ -2431,8 +3094,8 @@ export class DesktopMultiSourceController {
         throw new Error('Partial export requires accepted raw evidence and a verified snapshot.');
       }
       const dataPackage = buildDataPackage({ run, jobs, datasets, mode });
-      if (partial) dataPackage.manifest.snapshot_id = loaded!.snapshot!.snapshot_id;
-      const destination = partial ? `partial/${dataPackage.manifest.snapshot_id}/${mode.toLowerCase()}` : mode.toLowerCase();
+      if (loaded?.snapshot) dataPackage.manifest.snapshot_id = loaded.snapshot.snapshot_id;
+      const destination = partial ? `partial/${dataPackage.manifest.snapshot_id}/${mode.toLowerCase()}` : `${loaded ? 'raw/' : ''}${mode.toLowerCase()}`;
       const directory = `${exportRoot}/${destination}`;
       await writeDataPackage(directory, dataPackage, loaded?.raw);
       const result: DesktopDataPackageExportResult = {
@@ -2462,6 +3125,104 @@ export class DesktopMultiSourceController {
     } finally {
       this.exportingRuns.delete(run_id);
     }
+  }
+
+  private reportingAccount(workspaceId: string): string {
+    const connection = this.dependencies.repository.listSourceConnections(workspaceId)
+      .find(entry => entry.source_id === 'google-ads-search-reporting');
+    return resolveGrowthAdsCustomerId(undefined, asObject(connection?.safe_metadata).customer_id);
+  }
+
+  private async resolveActionReports(workspaceId: string, config: Record<string, unknown>, at: Date): Promise<JsonObject> {
+    const customerId = resolveGrowthAdsCustomerId(config.customer_id, this.reportingAccount(workspaceId));
+    if (!this.dependencies.load_ads_actions || !this.dependencies.load_ads_customer_metadata
+      || typeof config.action_artifact_id !== 'string') throw new Error('Accepted action and advertiser metadata readers are required.');
+    const metadata = await this.dependencies.load_ads_customer_metadata(workspaceId, customerId);
+    const actions = await this.dependencies.load_ads_actions(workspaceId, customerId, config.action_artifact_id);
+    if (customerId !== this.reportingAccount(workspaceId)) throw new Error('Advertiser account changed during Review; Review again.');
+    return resolveActionConversionsReview(workspaceId, config, customerId, at, metadata, actions);
+  }
+
+  private async resolveSearchTermsPeriodReports(workspaceId: string, config: Record<string, unknown>, at: Date): Promise<JsonObject> {
+    const customerId = this.reportingAccount(workspaceId);
+    if (!this.dependencies.load_ads_customer_metadata) throw new Error('ACCEPTED customer metadata reader is unavailable.');
+    const evidence = await this.dependencies.load_ads_customer_metadata(workspaceId, customerId);
+    if (customerId !== this.reportingAccount(workspaceId)) throw new Error('Advertiser account changed during Review; Review again.');
+    return resolveSearchTermsPeriodReview(workspaceId, config, customerId, at, evidence);
+  }
+
+  private async resolveSixReports(workspaceId: string, config: Record<string, unknown>, at: Date): Promise<JsonObject> {
+    const customerId = this.reportingAccount(workspaceId);
+    if (!this.dependencies.load_ads_customer_metadata) throw new Error('ACCEPTED customer metadata reader is unavailable.');
+    const evidence = await this.dependencies.load_ads_customer_metadata(workspaceId, customerId);
+    return resolveSixReportReview(workspaceId, config, customerId, at, evidence);
+  }
+
+  private resolveGrowthAdsAccount(workspaceId: string, selected: unknown): string {
+    const connection = this.dependencies.repository.listSourceConnections(workspaceId)
+      .find(entry => entry.source_id === 'google-ads-search-terms');
+    return resolveGrowthAdsCustomerId(selected, asObject(connection?.safe_metadata).customer_id);
+  }
+
+  private async resolveGrowthSearchTerms(workspaceId: string, config: Record<string, unknown>, resolvedAt: Date): Promise<JsonObject> {
+    const connection = this.dependencies.repository.listSourceConnections(workspaceId)
+      .find(entry => entry.source_id === 'google-ads-search-terms');
+    const customerId = requireSearchTermsAccountBinding(config.customer_id, asObject(connection?.safe_metadata).customer_id, config.jobs);
+    if (!this.dependencies.load_ads_customer_metadata) throw new GrowthSearchTermsPlanningError('Accepted customer metadata reader is unavailable; Growth Review is blocked.');
+    const evidence = await this.dependencies.load_ads_customer_metadata(workspaceId, customerId);
+    if (evidence.some(item => item.workspace_id !== workspaceId)) throw new GrowthSearchTermsPlanningError('Customer metadata belongs to another Workspace.');
+    return resolveGrowthSearchTermsConfiguration(config, resolvedAt, evidence);
+  }
+
+  private async resolveBlogSearchTerms(workspaceId: string, config: Record<string, unknown>, resolvedAt: Date): Promise<JsonObject> {
+    const connection = this.dependencies.repository.listSourceConnections(workspaceId)
+      .find(entry => entry.source_id === 'google-ads-search-terms');
+    const customerId = requireSearchTermsAccountBinding(config.customer_id, asObject(connection?.safe_metadata).customer_id);
+    if (config.task_id !== 'google-ads-search-terms-30-days' || config.date_policy !== 'TODAY_MINUS_30_TO_YESTERDAY'
+      || config.requested_date_start !== undefined || config.requested_date_end !== undefined || config.jobs !== undefined) {
+      throw new Error('Blog Search Terms requires the fixed 30 completed-day task without supplied dates or Jobs.');
+    }
+    if (!this.dependencies.load_ads_customer_metadata) throw new Error('Accepted advertiser timezone metadata is unavailable.');
+    const evidence = await this.dependencies.load_ads_customer_metadata(workspaceId, customerId);
+    if (evidence.length === 0 || evidence.some(item => item.workspace_id !== workspaceId
+      || item.customer_id !== customerId || item.validation_status !== 'VALID')
+      || new Set(evidence.map(item => item.time_zone)).size !== 1) {
+      throw new Error('Accepted advertiser timezone metadata is missing, inconsistent or belongs to another scope.');
+    }
+    const timeZone = evidence[0].time_zone;
+    const referenceDate = reportingAdvertiserDate(resolvedAt, timeZone);
+    const range = resolveSearchTermsDateRange(config, 'TODAY_MINUS_30_TO_YESTERDAY', referenceDate);
+    const frozenEvidence = structuredClone(evidence) as unknown as JsonObject[];
+    const job = { ...createSearchTermsJobContext(range, customerId), time_zone: timeZone, metadata_evidence: frozenEvidence };
+    return { ...config as JsonObject, ...range, customer_id: customerId, task_id: 'google-ads-search-terms',
+      source_id: 'google-ads-search-terms', source_mode: 'search_term_view', campaign_type: 'SEARCH',
+      reference_date: referenceDate, time_zone: timeZone, jobs: [job] };
+  }
+
+  private async resolveBlogGa4Window(workspaceId: string, config: Record<string, unknown>, resolvedAt: Date): Promise<JsonObject> {
+    if (config.date_policy !== 'TODAY_MINUS_28_TO_YESTERDAY' && config.date_policy !== 'TODAY_MINUS_30_TO_YESTERDAY') {
+      throw new Error('Blog GA4 requires a supported completed-day date policy.');
+    }
+    const connection = this.dependencies.repository.listSourceConnections(workspaceId)
+      .find(entry => entry.source_id === 'google-analytics-4');
+    const connectedProperty = asObject(connection?.safe_metadata).property_id;
+    if (typeof config.property_id !== 'string' || !/^\d+$/u.test(config.property_id)
+      || config.property_id !== connectedProperty) throw new Error('Selected GA4 property does not match the Workspace connection.');
+    if (!this.dependencies.load_ga4_property_timezone) throw new Error('GA4 property timezone metadata is unavailable.');
+    const suppliedTimeZone = await this.dependencies.load_ga4_property_timezone(workspaceId, config.property_id);
+    const timeZone = new Intl.DateTimeFormat('en', { timeZone: suppliedTimeZone }).resolvedOptions().timeZone;
+    const referenceDate = reportingAdvertiserDate(resolvedAt, timeZone);
+    const range = resolveDesktopDatePolicy(config.date_policy, referenceDate);
+    return { ...config as JsonObject, time_zone: timeZone, reference_date: referenceDate,
+      start_date: range.requested_date_start, end_date: range.requested_date_end };
+  }
+
+  private async resolveChangeHistory(workspaceId: string, config: Record<string, unknown>, resolvedAt: Date): Promise<JsonObject> {
+    const customerId = this.resolveGrowthAdsAccount(workspaceId, config.customer_id);
+    if (!this.dependencies.load_ads_customer_metadata) throw new Error('Change History ACCEPTED customer metadata reader is unavailable.');
+    const evidence = await this.dependencies.load_ads_customer_metadata(workspaceId, customerId);
+    if (evidence.some(item => item.workspace_id !== workspaceId)) throw new Error('Change History customer metadata belongs to another Workspace.');
+    return resolveGoogleAdsChangeHistoryConfiguration({ ...config, customer_id: customerId }, resolvedAt, evidence);
   }
 
   private resolveMultiSourceExecutionConfiguration(
@@ -2527,33 +3288,11 @@ export class DesktopMultiSourceController {
         ),
       };
 
-      if (
-        sourceId === 'google-ads-search-reporting'
-        || sourceId === 'google-ads-change-history'
-        || sourceId === 'google-ads-configuration'
-      ) {
-        const adsConnection =
-          this.dependencies.repository
-            .listSourceConnections(
-              draft.workspace_id,
-            )
-            .find(
-              (connection) =>
-                connection.source_id
-                  === 'google-ads-search-terms',
-            );
-
-        const customerId =
-          asObject(
-            adsConnection?.safe_metadata,
-          ).customer_id;
-
-        if (
-          typeof customerId === 'string'
-          && customerId.trim().length > 0
-        ) {
-          sourceConfiguration.customer_id =
-            customerId.trim();
+      if (GROWTH_ADS_ACCOUNT_SOURCE_IDS.includes(sourceId)) {
+        try { sourceConfiguration.customer_id = this.resolveGrowthAdsAccount(draft.workspace_id, sourceConfiguration.customer_id); }
+        catch {
+          resolvedSources[sourceId] = { ...sourceConfiguration, customer_id: null };
+          continue;
         }
       }
 
@@ -2617,34 +3356,21 @@ export class DesktopMultiSourceController {
         sourceConfiguration.country_filter = 'TUR';
       }
 
+      const datePolicy = sourceConfiguration.date_policy;
       if (
-        (
-          sourceId === 'google-ads-search-reporting'
-          || sourceId === 'google-ads-change-history'
-          || sourceId === 'google-analytics-4'
-        )
-        && sourceConfiguration.date_policy
-          === 'TODAY_MINUS_30_TO_YESTERDAY'
+        (sourceId === 'google-ads-search-reporting'
+          && datePolicy === 'TODAY_MINUS_30_TO_YESTERDAY')
       ) {
         const range =
           resolveDesktopDatePolicy(
-            'TODAY_MINUS_30_TO_YESTERDAY',
+            datePolicy,
             formatLocalReferenceDate(
               resolvedAt,
             ),
           );
 
-        if (sourceId === 'google-analytics-4') {
-          sourceConfiguration.start_date =
-            range.requested_date_start;
-          sourceConfiguration.end_date =
-            range.requested_date_end;
-        } else {
-          sourceConfiguration.requested_date_start =
-            range.requested_date_start;
-          sourceConfiguration.requested_date_end =
-            range.requested_date_end;
-        }
+        sourceConfiguration.requested_date_start = range.requested_date_start;
+        sourceConfiguration.requested_date_end = range.requested_date_end;
       }
 
       const singleSourceConfiguration:
@@ -2733,6 +3459,20 @@ export class DesktopMultiSourceController {
         sourceId,
       );
 
+    if (sourceId === 'current-orders-csv') {
+      try {
+        const context = createCurrentOrdersContext(config);
+        if (typeof context.accepted_import_artifact_id === 'string') {
+          requireAcceptedOrdersImport(this.dependencies.repository, draft.workspace_id, context.accepted_import_artifact_id);
+        }
+        const resolved = cloneConfiguration(draft.reusable_configuration);
+        resolved.sources = { ...asJsonObjectValue(resolved.sources), [sourceId]: { ...config as JsonObject, ...context } };
+        return { workspace_id: draft.workspace_id, task_id: 'current-orders-csv-import', source_id: sourceId,
+          included_sources: [sourceId], reference_date: formatLocalReferenceDate(resolvedAt), resolved_at: resolvedAt.toISOString(),
+          reusable_configuration: cloneConfiguration(draft.reusable_configuration), resolved_configuration: resolved };
+      } catch { return null; }
+    }
+
     if (sourceId === 'serpapi') {
       if (
         config.task_id !== SERPAPI_TASK_ID
@@ -2741,11 +3481,13 @@ export class DesktopMultiSourceController {
       ) {
         return null;
       }
+      const versionTwo = config.contract_version === 2;
       const entries = config.queries.map((query) => {
         const value = asObject(query);
         return {
           job_key: value.job_key,
           query: value.query,
+          query_id: value.query_id,
         };
       });
       if (entries.some((entry) => typeof entry.job_key !== 'string' || typeof entry.query !== 'string')) {
@@ -2753,13 +3495,28 @@ export class DesktopMultiSourceController {
       }
       const referenceDate = formatLocalReferenceDate(resolvedAt);
       let contexts: JsonObject[];
-      try {
-        contexts = createSerpApiJobPlans(
-          entries as { job_key: string; query: string }[],
-          referenceDate,
-        ).map((plan) => plan.source_context);
-      } catch {
-        return null;
+      if (versionTwo) {
+        // Version 2 refusals are surfaced exactly: an unsupported request must not appear as a generic blocked review.
+        try {
+          contexts = createSerpApiV2JobPlans({
+            queries: entries.map((entry) => ({ job_key: entry.job_key as string, query: entry.query as string, query_id: entry.query_id as string })),
+            devices: config.devices as never,
+            ...(typeof config.location === 'string' ? { location: config.location } : {}),
+            requested_sections: config.requested_sections as never,
+            ...(Array.isArray(config.optional_sections) ? { optional_sections: config.optional_sections as never } : {}),
+          }, referenceDate).map((plan) => plan.source_context);
+        } catch (error) {
+          throw new Error(`SerpApi Review blocked: ${error instanceof Error ? error.message : 'request contract is invalid.'}`);
+        }
+      } else {
+        try {
+          contexts = createSerpApiJobPlans(
+            entries as { job_key: string; query: string }[],
+            referenceDate,
+          ).map((plan) => plan.source_context);
+        } catch {
+          return null;
+        }
       }
       const reusableConfiguration = cloneConfiguration(draft.reusable_configuration);
       const resolvedConfiguration = cloneConfiguration(draft.reusable_configuration);
@@ -2834,6 +3591,7 @@ export class DesktopMultiSourceController {
     }
 
     if (sourceId === 'google-ads-search-reporting') {
+      if (isGoogleAdsSixReportsTask(config.task_id) || config.task_id === SEARCH_TERMS_PERIOD_TASK_ID) return null;
       const conversionDateTask = config.task_id === GOOGLE_ADS_CONVERSION_DATE_TASK_ID;
       if (conversionDateTask && (
         config.tasks !== undefined
@@ -2958,85 +3716,8 @@ export class DesktopMultiSourceController {
       }
     }
 
-    if (sourceId === 'google-ads-change-history') {
-      if (
-        typeof config.dataset_type !== 'string'
-        || typeof config.customer_id !== 'string'
-        || typeof config.requested_date_start !== 'string'
-        || typeof config.requested_date_end !== 'string'
-      ) {
-        return null;
-      }
-
-      try {
-        const jobContext =
-          createGoogleAdsChangeHistoryJobContext({
-            source_id:
-              sourceId,
-            dataset_type:
-              config.dataset_type as never,
-            customer_id:
-              config.customer_id as string,
-            requested_date_start:
-              config.requested_date_start as string,
-            requested_date_end:
-              config.requested_date_end as string,
-            dataset_schema_version:
-              1,
-          });
-
-        const reusableConfiguration =
-          cloneConfiguration(
-            draft.reusable_configuration,
-          );
-
-        const resolvedConfiguration =
-          cloneConfiguration(
-            draft.reusable_configuration,
-          );
-
-        const sources =
-          asJsonObjectValue(
-            resolvedConfiguration.sources,
-          );
-
-        sources[sourceId] = {
-          ...asJsonObjectValue(
-            sources[sourceId],
-          ),
-          jobs: [
-            { ...jobContext },
-          ],
-        };
-
-        resolvedConfiguration.sources =
-          sources;
-
-        return {
-          workspace_id:
-            draft.workspace_id,
-          task_id:
-            sourceId,
-          source_id:
-            sourceId,
-          included_sources: [
-            sourceId,
-          ],
-          reference_date:
-            formatLocalReferenceDate(
-              resolvedAt,
-            ),
-          resolved_at:
-            resolvedAt.toISOString(),
-          reusable_configuration:
-            reusableConfiguration,
-          resolved_configuration:
-            resolvedConfiguration,
-        };
-      } catch {
-        return null;
-      }
-    }
+    // Change History Review requires asynchronous ACCEPTED metadata verification.
+    if (sourceId === 'google-ads-change-history') return null;
 
     if (sourceId === 'google-ads-configuration') {
       if (
@@ -3290,6 +3971,12 @@ export class DesktopMultiSourceController {
     if (
       sourceId === 'ikas-products'
     ) {
+      if (config.active_snapshot !== undefined) return {
+        workspace_id: draft.workspace_id, task_id: IKAS_PRODUCTS_TASK_ID, source_id: sourceId,
+        included_sources: [sourceId], reference_date: formatLocalReferenceDate(resolvedAt), resolved_at: resolvedAt.toISOString(),
+        reusable_configuration: cloneConfiguration(draft.reusable_configuration),
+        resolved_configuration: cloneConfiguration(draft.reusable_configuration),
+      };
       if (
         config.task_id !== undefined
         && config.task_id
@@ -3498,7 +4185,21 @@ export class DesktopMultiSourceController {
         || config.requested_date_start !== undefined || config.requested_date_end !== undefined)) return null;
       if (mode === 'EXPLICIT' && config.date_policy !== undefined) return null;
 
-      const trustedGroups = this.dependencies.google_trends_query_groups ?? [];
+      let trustedGroups = this.dependencies.google_trends_query_groups ?? [];
+      let bindingPresetId: string | undefined;
+      if (config.query_group_binding !== undefined) {
+        const binding = asObject(config.query_group_binding);
+        if (binding.id !== ADS_B_TRENDS_BINDING
+          || binding.preset_id !== undefined && typeof binding.preset_id !== 'string'
+          || draft.origin.kind !== 'SAVED_PRESET'
+          || mode !== 'ROLLING'
+          || !isDeepStrictEqual(config.query_group_ids, ADS_B_TRENDS_GROUPS.map(group => group.query_group_id))) return null;
+        const preset = this.dependencies.repository.getSavedCollectionPreset(draft.workspace_id, draft.origin.preset_id);
+        if (!preset
+          || !isDeepStrictEqual(sourceConfig(preset.reusable_configuration, 'google-trends').query_group_binding, binding)) return null;
+        trustedGroups = ADS_B_TRENDS_GROUPS;
+        bindingPresetId = preset.preset_id;
+      }
       const selectedIds = config.query_group_ids === undefined
         ? trustedGroups.map((group) => group.query_group_id) : config.query_group_ids;
       if (!Array.isArray(selectedIds) || selectedIds.length === 0
@@ -3544,12 +4245,26 @@ export class DesktopMultiSourceController {
 
       resolvedSources[sourceId] = {
         ...resolvedSource,
+        // Multi-source Runs have no run-level request: freeze the Trends request (fixed TR / Web Search scope)
+        // in the source snapshot so validation and dataset metadata read the same values.
+        source_mode: 'GOOGLE_TRENDS_UI',
+        country_code: 'TR',
+        language_code: null,
+        category_id: null,
+        category_name: 'All Categories',
+        search_type: 'Web Search',
+        selection_type: 'Search Term',
+        dataset_type:
+          'INTEREST_OVER_TIME',
         requested_date_start:
           range.requested_date_start,
         requested_date_end:
           range.requested_date_end,
         query_groups:
           selectedQueryGroups,
+        ...(bindingPresetId === undefined ? {} : {
+          query_group_binding: { ...asObject(resolvedSource.query_group_binding), preset_id: bindingPresetId },
+        }),
       };
 
       Object.assign(
@@ -4024,6 +4739,9 @@ export class DesktopMultiSourceController {
     DesktopSourceCard,
     'readiness_reason' | 'readiness_remediation'
   > {
+    if (sourceId === 'current-orders-csv' && readinessStatus === 'FILE_REQUIRED') {
+      return { readiness_reason: 'Select an already-anonymized CSV or an accepted orders import.', readiness_remediation: { kind: 'SELECT_FILE', label: 'Select Orders CSV' } };
+    }
     if (
       sourceId === 'ikas-products'
       && readinessStatus === 'FILE_REQUIRED'
@@ -4107,11 +4825,12 @@ export class DesktopMultiSourceController {
   private buildCards(
     workspaceId: string,
     configuration: ReusableCollectionConfiguration,
-    statuses: readonly { source_id: string; readiness_status: DesktopReadinessStatus }[],
+    statuses: readonly { source_id: string; readiness_status: DesktopReadinessStatus; active_import?: IkasProductsSnapshot }[],
   ): DesktopSourceCard[] {
     const statusBySource = new Map(statuses.map((status) => [status.source_id, status.readiness_status]));
     return this.sourceOrder.map((sourceId) => {
       const config = sourceConfig(configuration, sourceId);
+      const activeImport = statuses.find(status => status.source_id === sourceId)?.active_import;
       const readinessStatus =
         statusBySource.get(sourceId)
         ?? 'CONFIGURATION_REQUIRED';
@@ -4123,13 +4842,14 @@ export class DesktopMultiSourceController {
         freshness_status:
           sourceId === 'serpapi'
             ? 'ON_DEMAND' as const
-            : sourceId === 'ikas-products' || sourceId === 'google-keyword-planner-csv'
+            : sourceId === 'ikas-products' || sourceId === 'google-keyword-planner-csv' || sourceId === 'current-orders-csv'
               ? 'IMPORT_NEEDED' as const
               : 'UNKNOWN' as const,
         last_successful_at: null as string | null,
         next_due_at: null as string | null,
       };
       return {
+        ...(activeImport ? { active_import: activeImport } : {}),
         source_id: sourceId,
         source_name: this.sourceNames[sourceId] ?? sourceId,
         included: included(configuration, sourceId),
@@ -4138,10 +4858,10 @@ export class DesktopMultiSourceController {
           sourceId,
           readinessStatus,
         ),
-        freshness_status: freshness.freshness_status,
-        last_successful_at: freshness.last_successful_at,
-        next_due_at: freshness.next_due_at,
-        configuration_summary: this.summary(config),
+        freshness_status: activeImport ? 'ON_DEMAND' : freshness.freshness_status,
+        last_successful_at: activeImport?.imported_at ?? freshness.last_successful_at,
+        next_due_at: activeImport ? null : freshness.next_due_at,
+        configuration_summary: activeImport ? ikasSnapshotLabel(activeImport, this.now()) : this.summary(config),
       };
     });
   }

@@ -1,3 +1,5 @@
+import { CurrentOrdersCsvSource } from '../sources/orders/current-orders-csv-source';
+import { CurrentOrdersCsvValidator } from '../sources/orders/current-orders-csv-validator';
 import type { ApplicationDirectories } from '../../shared/bootstrap-status';
 import type { CollectingDataSourceModule, SourceCollectionContext, SourceCollectionResult } from '../../shared/collection';
 import type { SourceCapabilities, SourceReadinessResult } from '../../shared/source';
@@ -24,15 +26,17 @@ import { GoogleSearchConsoleValidator } from '../sources/google-search-console/g
 import { BitkimarkSitemapSource } from '../sources/bitkimark/bitkimark-sitemap-source';
 import { GoogleAdsSearchReportingValidator } from '../sources/google-ads/search-reporting-validator';
 import { GoogleAdsConfigurationValidator } from '../sources/google-ads/configuration-validator';
+import { GOOGLE_ADS_CUSTOMER_METADATA_SOURCE_ID, GOOGLE_ADS_CUSTOMER_METADATA_DATASET,
+  GoogleAdsCustomerMetadataValidator } from '../sources/google-ads/customer-metadata';
 import { GoogleAdsChangeHistoryValidator } from '../sources/google-ads/google-ads-change-history-validator';
 import { GoogleAnalytics4Validator } from '../sources/google-analytics-4/google-analytics-4-validator';
 import { GSC_QUERY_PAGE_SOURCE_ID, GSC_QUERY_SOURCE_ID, GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID, GOOGLE_KEYWORD_PLANNER_CSV_SOURCE_ID, GOOGLE_KEYWORD_PLANNER_SOURCE_ID } from '../../shared/google-api';
 import {
-  GA4_DATASET_TYPES,
+  GA4_SOURCE_DATASET_TYPES,
   GOOGLE_ANALYTICS_4_SOURCE_ID,
 } from '../../shared/google-analytics-4';
 import {
-  GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES,
+  ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES,
   GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID,
 } from '../../shared/google-ads-search-reporting';
 import {
@@ -47,6 +51,9 @@ import { IKAS_PRODUCTS_SOURCE_ID } from '../../shared/ikas-products';
 import { BITKIMARK_SITEMAP_SOURCE_ID } from '../../shared/bitkimark-sitemap';
 import { SERPAPI_SOURCE_ID, SERPAPI_DATASET_TYPE } from '../../shared/serpapi';
 import type { ApiRequester } from '../sources/google-api/api-helpers';
+import { IkasProductsSnapshotStore } from '../sources/ikas/ikas-products-snapshot-store';
+import { ProductionDataPackageLoader } from '../export/production-data-package-loader';
+import * as path from 'node:path';
 
 type Repository = StateRepository;
 
@@ -92,12 +99,14 @@ class LazyWorkspaceSource implements CollectingDataSourceModule {
 
 
 export interface ProductionCollectionRuntime {
+  ikas_snapshots: IkasProductsSnapshotStore;
   source_registry: SourceRegistry;
   validator_registry: CollectionValidatorRegistry;
   orchestrator: CollectionOrchestrator;
 }
 
 export interface ProductionCollectionRuntimeInput {
+  ikas_snapshots?: IkasProductsSnapshotStore;
   repository: Repository;
   credentialStore: CredentialStore;
   directories: ApplicationDirectories;
@@ -108,9 +117,17 @@ export interface ProductionCollectionRuntimeInput {
 }
 
 export const createProductionCollectionRuntime = (input: ProductionCollectionRuntimeInput): ProductionCollectionRuntime => {
+  const storage = new StorageManager(input.directories);
   const sourceRegistry = new SourceRegistry();
+  sourceRegistry.register(new CurrentOrdersCsvSource(input.repository, storage));
   sourceRegistry.register(input.googleTrendsSource);
   const googleApi = new GoogleApiRuntimeFactory(input.repository, input.credentialStore);
+  sourceRegistry.register(new LazyWorkspaceSource(
+    GOOGLE_ADS_CUSTOMER_METADATA_SOURCE_ID, 'Google Ads Customer Metadata', 'OFFICIAL_API',
+    [GOOGLE_ADS_CUSTOMER_METADATA_DATASET], input.repository,
+    (workspaceId) => googleApi.createCustomerMetadataSource({ workspace_id: workspaceId }),
+    { supports_custom_date_range: false },
+  ));
   const serpApi = new SerpApiRuntimeFactory(
     input.repository,
     input.credentialStore,
@@ -121,14 +138,14 @@ export const createProductionCollectionRuntime = (input: ProductionCollectionRun
     GOOGLE_ANALYTICS_4_SOURCE_ID,
     'Google Analytics 4',
     'OFFICIAL_API',
-    GA4_DATASET_TYPES,
+    GA4_SOURCE_DATASET_TYPES,
     input.repository,
     (workspaceId) =>
       googleApi.createGoogleAnalytics4Source({
         workspace_id: workspaceId,
       }),
   ));
-  sourceRegistry.register(new LazyWorkspaceSource(GSC_QUERY_PAGE_SOURCE_ID, 'Google Search Console Query × Page', 'OFFICIAL_API', ['QUERY_PAGE'], input.repository, (workspaceId) => googleApi.createSearchConsoleSource({ workspace_id: workspaceId })));
+  sourceRegistry.register(new LazyWorkspaceSource(GSC_QUERY_PAGE_SOURCE_ID, 'Google Search Console Query × Page', 'OFFICIAL_API', ['QUERY_PAGE', 'FINALITY_DISCOVERY'], input.repository, (workspaceId) => googleApi.createSearchConsoleSource({ workspace_id: workspaceId })));
   sourceRegistry.register(new LazyWorkspaceSource(GSC_QUERY_SOURCE_ID, 'Google Search Console Query', 'OFFICIAL_API', ['QUERY'], input.repository, (workspaceId) => googleApi.createSearchConsoleQuerySource({ workspace_id: workspaceId })));
   sourceRegistry.register(new LazyWorkspaceSource(GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID, 'Google Ads Search Terms', 'OFFICIAL_API', ['SEARCH_TERMS'], input.repository,
     (workspaceId) => googleApi.createSearchTermsSource({ workspace_id: workspaceId })));
@@ -136,7 +153,7 @@ export const createProductionCollectionRuntime = (input: ProductionCollectionRun
     GOOGLE_ADS_SEARCH_REPORTING_SOURCE_ID,
     'Google Ads SEARCH Reporting',
     'OFFICIAL_API',
-    GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES,
+    ALL_GOOGLE_ADS_SEARCH_REPORTING_DATASET_TYPES,
     input.repository,
     (workspaceId) => googleApi.createSearchReportingSource({ workspace_id: workspaceId }),
   ));
@@ -168,6 +185,7 @@ export const createProductionCollectionRuntime = (input: ProductionCollectionRun
   sourceRegistry.register(new LazyWorkspaceSource(SERPAPI_SOURCE_ID, 'SerpApi Google SERP', 'THIRD_PARTY_API', [SERPAPI_DATASET_TYPE], input.repository, (workspaceId) => serpApi.createSource({ workspace_id: workspaceId })));
 
   const validators = new CollectionValidatorRegistry();
+  validators.register(GOOGLE_ADS_CUSTOMER_METADATA_SOURCE_ID, new GoogleAdsCustomerMetadataValidator());
   validators.register('google-trends', new GoogleTrendsCollectionValidator());
   validators.register(
     GOOGLE_ANALYTICS_4_SOURCE_ID,
@@ -203,8 +221,10 @@ export const createProductionCollectionRuntime = (input: ProductionCollectionRun
   );
   validators.register(GOOGLE_KEYWORD_PLANNER_CSV_SOURCE_ID, new KeywordPlannerManualCsvValidator());
   validators.register(IKAS_PRODUCTS_SOURCE_ID, new IkasProductsValidator());
+  validators.register('current-orders-csv', new CurrentOrdersCsvValidator());
   validators.register(BITKIMARK_SITEMAP_SOURCE_ID, new BitkimarkSitemapValidator());
   validators.register(SERPAPI_SOURCE_ID, new SerpApiValidator());
-  const storage = new StorageManager(input.directories);
-  return { source_registry: sourceRegistry, validator_registry: validators, orchestrator: new CollectionOrchestrator(input.repository, storage, sourceRegistry, validators, new RunManager(input.repository), undefined, input.logger ?? null) };
+  const ikas_snapshots = input.ikas_snapshots ?? new IkasProductsSnapshotStore(path.join(input.directories.data, 'active-imports'),
+    input.repository, new ProductionDataPackageLoader(input.repository, storage));
+  return { ikas_snapshots, source_registry: sourceRegistry, validator_registry: validators, orchestrator: new CollectionOrchestrator(input.repository, storage, sourceRegistry, validators, new RunManager(input.repository), undefined, input.logger ?? null) };
 };

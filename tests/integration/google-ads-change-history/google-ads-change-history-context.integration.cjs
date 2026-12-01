@@ -20,7 +20,9 @@ const context = createGoogleAdsChangeHistoryJobContext({
   dataset_type: 'CHANGE_HISTORY',
   customer_id: '1234567890',
   requested_date_start: '2026-01-01',
-  requested_date_end: '2026-01-31',
+  requested_date_end: '2026-01-30',
+  time_zone: 'Europe/Istanbul',
+  metadata_evidence: [{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],
   dataset_schema_version: 1,
 });
 
@@ -31,7 +33,9 @@ assert.deepEqual(
     dataset_type: 'CHANGE_HISTORY',
     customer_id: '1234567890',
     requested_date_start: '2026-01-01',
-    requested_date_end: '2026-01-31',
+    requested_date_end: '2026-01-30',
+    time_zone: 'Europe/Istanbul',
+    metadata_evidence: [{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],
     dataset_schema_version: 1,
   },
 );
@@ -42,7 +46,9 @@ assert.throws(
     dataset_type: 'CHANGE_HISTORY',
     customer_id: 'abc',
     requested_date_start: '2026-01-01',
-    requested_date_end: '2026-01-31',
+    requested_date_end: '2026-01-30',
+    time_zone: 'Europe/Istanbul',
+    metadata_evidence: [{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],
     dataset_schema_version: 1,
   }),
 );
@@ -53,7 +59,9 @@ assert.throws(
     dataset_type: 'CHANGE_HISTORY',
     customer_id: '1234567890',
     requested_date_start: '2026-02-01',
-    requested_date_end: '2026-01-31',
+    requested_date_end: '2026-01-30',
+    time_zone: 'Europe/Istanbul',
+    metadata_evidence: [{customer_id:'1234567890',time_zone:'Europe/Istanbul',validation_status:'VALID'}],
     dataset_schema_version: 1,
   }),
 );

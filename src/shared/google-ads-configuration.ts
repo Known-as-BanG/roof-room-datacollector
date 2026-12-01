@@ -157,7 +157,7 @@ export interface GoogleAdsCustomerConversionGoalRow {
   resource_name: string;
   category: string;
   origin: string;
-  biddable: boolean;
+  biddable: boolean | null;
 }
 
 export interface GoogleAdsConversionGoalCampaignConfigRow {
@@ -178,7 +178,7 @@ export interface GoogleAdsCampaignConversionGoalRow {
   campaign_status: string;
   category: string;
   origin: string;
-  biddable: boolean;
+  biddable: boolean | null;
 }
 
 export interface GoogleAdsCustomConversionGoalRow {

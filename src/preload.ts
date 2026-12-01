@@ -97,9 +97,11 @@ const roofroomApi: RoofRoomApi = {
   listDesktopRuns: (workspace_id) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_RUNS, workspace_id),
   getDesktopPresets: (workspace_id) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_PRESETS, workspace_id),
   createDesktopPreset: (input) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_CREATE_PRESET, input),
+  createBlogSixPlusOnePreset: (workspace_id) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_CREATE_BLOG_SIX_PLUS_ONE_PRESET, workspace_id),
   updateDesktopPreset: (input) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_UPDATE_PRESET, input),
   deleteDesktopPreset: (input) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_DELETE_PRESET, input),
   createDesktopDraft: (input) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_CREATE_DRAFT, input),
+  ikasProductsSnapshot: (intent) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_IKAS_SNAPSHOT, intent),
   reviewDesktopDraft: (draft) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_REVIEW_DRAFT, draft),
   startDesktopDraft: (draft) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_START_DRAFT, draft),
   getDesktopRunState: (run_id) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_RUN_STATE, run_id),
@@ -133,6 +135,7 @@ const roofroomApi: RoofRoomApi = {
       IPC_CHANNELS.DESKTOP_TASK_PACKAGE_OPEN,
       input,
     ),
+  blogWritingPackV2: (intent) => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_BLOG_WRITING_PACK_V2, intent),
   buildBlogWritingPack: (run_id) =>
     ipcRenderer.invoke(
       IPC_CHANNELS.DESKTOP_BLOG_WRITING_PACK_BUILD,

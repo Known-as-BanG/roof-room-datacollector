@@ -1,4 +1,5 @@
 import { parseGscDateCoverage } from './gsc-date-coverage';
+import { GSC_FINALITY_DISCOVERY_TASK, GSC_FINALIZED_REPORTS_TASK, parseGscDiscovery, requireScopedGscFinality } from './gsc-finality-discovery';
 import { readFile } from 'node:fs/promises';
 import type {
   CollectionValidationContext,
@@ -63,6 +64,21 @@ implements CollectionValidator {
           ),
         ) as unknown;
 
+      if (context.acquisition_metadata?.gsc_pagination !== undefined) return failure('GSC page cap reached; native candidate pages are retained, extraction is incomplete.');
+      if (context.job.source_context.task_id === GSC_FINALIZED_REPORTS_TASK) {
+        const coverage = context.acquisition_metadata?.gsc_date_coverage;
+        const started = (coverage as Record<string, unknown> | undefined)?.query_page_request_started_at;
+        if (typeof started !== 'string') throw new Error('GSC finalized collection requires same-Attempt start/proof metadata.');
+        requireScopedGscFinality(coverage, context.job.source_context, new Date(started));
+      }
+      if (context.job.source_context.task_id === GSC_FINALITY_DISCOVERY_TASK) {
+        const evidence = parseGscDiscovery(body, context.job.source_context);
+        const positive = evidence.first_incomplete_date !== undefined;
+        return { validation_status: positive ? 'VALID' : 'LOW_DATA', checks_total: 1, checks_passed: positive ? 1 : 0,
+          checks_warning: positive ? 0 : 1, checks_failed: 0,
+          findings: positive ? [] : [{ check_id: 'GSC_FINALITY_BOUNDARY', severity: 'WARNING', passed: false,
+            message: 'No positive first_incomplete_date was returned; finalized Review remains blocked.', expected: 'Positive provider boundary', actual: 'Boundary unavailable' }] };
+      }
       if (!Array.isArray(body)) {
         throw new Error(
           'GSC artifact must contain the raw pages array.',

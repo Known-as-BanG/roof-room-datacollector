@@ -549,6 +549,27 @@ const assertNullDateMetadata = (decision, label) => {
     );
   }
 
+  for (const [datasetType, field] of [
+    ['CUSTOMER_CONVERSION_GOALS', 'customerConversionGoal'],
+    ['CAMPAIGN_CONVERSION_GOALS', 'campaignConversionGoal'],
+  ]) {
+    for (const value of [undefined, null, false, true, 0, 'false']) {
+      const row = structuredClone(conversionRowsByDataset[datasetType]);
+      if (value === undefined) delete row[field].biddable;
+      else row[field].biddable = value;
+      const context = validationContext(datasetType, [{ results: [row] }]);
+      const originalBytes = fs.readFileSync(context.absolute_path);
+      const originalContext = structuredClone(context);
+      const decision = await validator.validate(context);
+      assert.equal(decision.validation_status,
+        value === 0 || value === 'false' ? 'QUERY_MISMATCH' : 'VALID',
+        `${datasetType}: omitted biddable is not a malformed row or NO_DATA.`);
+      assert.deepEqual(fs.readFileSync(context.absolute_path), originalBytes);
+      assert.deepEqual(context, originalContext, 'Validation must not mutate evidence identity or history.');
+    }
+  }
+  console.log('PASS CONVERSION-GOALS-BIDDABLE: both datasets accept missing observations, preserve booleans and reject wrong types without mutating evidence');
+
   const validTrackingSettings = await validator.validate(
     validationContext(
       'CUSTOMER_CONVERSION_TRACKING_SETTINGS',

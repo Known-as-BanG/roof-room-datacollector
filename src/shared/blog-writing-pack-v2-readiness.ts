@@ -30,6 +30,8 @@ export interface BlogWritingPackV2Requirements {
   readonly keyword_planner_scope?: BlogWritingPackV2KeywordPlannerScope | null;
   readonly ads_requested_dates?: { readonly start_date: string; readonly end_date: string } | null;
   readonly ga4_requested_dates?: { readonly start_date: string; readonly end_date: string } | null;
+  readonly keyword_planner_keywords?: readonly string[] | null;
+  readonly serp_queries?: readonly string[] | null;
 }
 
 // Approved durations stay separate from per-evidence calendar and scope checks.
@@ -37,13 +39,13 @@ export const BLOG_WRITING_PACK_V2_CURRENT_REQUIREMENTS: BlogWritingPackV2Require
   requirements_version: 1,
   recipe_version: 2,
   datasets: {
-    SEARCH_TERMS: { open_decisions: [], required_source_changes: [] },
-    QUERY_PAGE: { open_decisions: [], required_source_changes: [] },
-    KEYWORD_HISTORICAL_METRICS: { open_decisions: [], required_source_changes: [] },
+    SEARCH_TERMS: { open_decisions: ['approved_account', 'campaign_ad_group_scope', 'search_terms_filter_scope'], required_source_changes: [] },
+    QUERY_PAGE: { open_decisions: ['approved_property', 'country_search_type_scope', 'query_page_filter_scope'], required_source_changes: [] },
+    KEYWORD_HISTORICAL_METRICS: { open_decisions: ['approved_account', 'approved_targeting'], required_source_changes: [] },
     PRODUCTS: { open_decisions: ['category', 'price', 'availability', 'freshness'], required_source_changes: ['stock_status', 'product_status', 'currency_context'] },
     SITEMAP_URLS: { open_decisions: ['scope', 'freshness'], required_source_changes: ['page_type', 'title', 'status'] },
     GOOGLE_SERP: { open_decisions: [], required_source_changes: [] },
-    GA4_CONTENT_PERFORMANCE: { open_decisions: [], required_source_changes: [] },
+    GA4_CONTENT_PERFORMANCE: { open_decisions: ['approved_property', 'landing_page_scope', 'filter_scope'], required_source_changes: [] },
   },
   gsc_requested_dates: null,
   ads_requested_dates: null,
@@ -102,13 +104,15 @@ export interface BlogWritingPackV2ReadinessEvaluation {
         start_date: string; end_date: string;
       };
       metric_provenance?: {
+        total_users: { origin: 'PROVIDER_METRIC'; metric: 'totalUsers' };
         users: { origin: 'PROVIDER_METRIC_ALIAS'; metric: 'totalUsers' };
         user_engagement_duration: { origin: 'PROVIDER_METRIC'; metric: 'userEngagementDuration'; unit: 'seconds' };
         average_engagement_time: { origin: 'DERIVED'; expression: 'userEngagementDuration / sessions'; unit: 'seconds' };
       };
     };
     serp_freshness?: SerpApiFreshnessEvaluation;
-    gsc_date_coverage?: { status: string; observed_dates: string[]; missing_dates: string[]; response_received_at?: string };
+    gsc_date_coverage?: { status: string; observed_dates: string[]; missing_dates: string[]; response_received_at?: string;
+      finality?: { status: string; first_incomplete_date?: string; response_received_at?: string } };
     publication_time_context?: Record<string, unknown>;
     serp_provenance?: {
       query: 'REQUEST_DIMENSION_VERIFIED_BY_PROVIDER'; capture_date: 'DERIVED_FROM_COLLECTOR_RESPONSE_RECEIPT' | 'ACQUISITION_UNAVAILABLE';
@@ -120,6 +124,12 @@ export interface BlogWritingPackV2ReadinessEvaluation {
     selected_count: number;
     usable_count: number;
     coverage_status: 'MISSING' | 'BLOCKED' | 'SATISFIED';
+    required_set_coverage?: {
+      status: 'UNRESOLVED' | 'MISSING' | 'SATISFIED';
+      required: string[] | null;
+      observed: string[];
+      missing: string[];
+    };
   }>;
   blockers: BlogWritingPackV2ReadinessBlocker[];
 }

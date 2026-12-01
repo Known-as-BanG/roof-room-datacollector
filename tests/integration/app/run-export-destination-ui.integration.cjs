@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const fixture = require('../export/general-raw-evidence-fixture.cjs');
+const { createRunExportFolderName } = require(path.join(process.argv[2], 'main/export/data-package-exporter.js'));
 const { createDesktopRunExportHandler } = require(path.join(process.argv[2], 'main/app/desktop-run-export-ipc.js'));
 
 (async () => {
@@ -41,12 +42,12 @@ const { createDesktopRunExportHandler } = require(path.join(process.argv[2], 'ma
       catch (error) { if (i === 20) throw error; await new Promise((resolve) => setTimeout(resolve, 100)); }
     }
     await page.getByRole('heading', { name: 'Collection Operations' }).waitFor();
-    await page.getByRole('button', { name: 'RUNS', exact: true }).click();
+    await page.getByRole('button', { name: 'HISTORY', exact: true }).click();
     await page.getByRole('button', { name: new RegExp(f.run_id) }).click();
     const all = page.getByRole('button', { name: 'Export All', exact: true });
     await all.click();
     await page.getByText('Export completed', { exact: true }).waitFor();
-    const destination = path.join(parent, f.run_id, 'exports', 'all');
+    const destination = path.join(parent, createRunExportFolderName(f.repository.getRun(f.run_id)), 'exports', 'all');
     assert.ok((await page.locator('body').innerText()).includes(destination));
     assert.equal(JSON.parse(fs.readFileSync(path.join(destination, 'MANIFEST.json'))).run_id, f.run_id);
     console.log('PASS RUN-DESTINATION-UI-001: existing Run Detail exports through the privileged handler and displays the actual destination');

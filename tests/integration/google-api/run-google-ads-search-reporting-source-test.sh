@@ -19,3 +19,4 @@ npx tsc \
   --skipLibCheck
 
 node tests/integration/google-api/google-ads-search-reporting-source.integration.cjs "$TMP_ROOT/build"
+node tests/integration/google-api/google-ads-query-compatibility.integration.cjs "$TMP_ROOT/build"

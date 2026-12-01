@@ -28,6 +28,9 @@ assert.equal(
 );
 
 assert.deepEqual(reporting.GOOGLE_ADS_SEARCH_REPORTING_RESOURCE_MODE_BY_DATASET, {
+  ACTION_CONVERSIONS_CAMPAIGN: 'campaign',
+  ACTION_CONVERSIONS_AD_GROUP: 'ad_group',
+  ACTION_CONVERSIONS_KEYWORD: 'keyword_view',
   CAMPAIGN_PERFORMANCE: 'campaign',
   AD_GROUP_PERFORMANCE: 'ad_group',
   KEYWORD_PERFORMANCE: 'keyword_view',

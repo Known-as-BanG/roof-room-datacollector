@@ -75,13 +75,18 @@ module.exports = async (buildRoot, workRoot, t, options = {}) => {
       assert.equal(input.offset, 0);
       const content = input.dimensions[0].name === 'landingPage';
       if (!content) assert.ok(input.dimensionFilter, 'Paid Funnel must request its locked session filter');
+      if (content) assert.ok(input.metrics.length <= 10, 'Content requests must obey the provider metric limit');
+      if (options.ga4_later_failure && content && ga4Responses.some(r => r.content)) {
+        ga4Responses.push({ content, failed: true });
+        return Response.json({ error: { code: 400, status: 'INVALID_ARGUMENT', message: 'synthetic later-group failure' } }, { status: 400 });
+      }
       const values = { activeUsers: '7', totalUsers: '17', sessions: '0', engagedSessions: '0',
         engagementRate: '0', keyEvents: '2', itemViewEvents: '0', addToCarts: '', checkouts: '0',
         ecommercePurchases: '0', transactions: '0', purchaseRevenue: '0', userEngagementDuration: '12.5', totalPurchasers: '0' };
       const body = { dimensionHeaders: input.dimensions,
         metricHeaders: input.metrics.map(({ name }) => ({ name, type: name === 'purchaseRevenue' ? 'TYPE_CURRENCY'
           : name === 'userEngagementDuration' ? 'TYPE_SECONDS' : ['engagementRate', 'keyEvents'].includes(name) ? 'TYPE_FLOAT' : 'TYPE_INTEGER' })),
-        rows: options.empty ? [] : (content ? ['(not set)', '/plants'] : ['/plants']).map((landingPage) => ({
+        rows: options.empty ? [] : (content ? (input.metrics[0].name === 'activeUsers' ? ['(not set)', '/plants'] : ['/plants', '(not set)']) : ['/plants']).map((landingPage) => ({
           dimensionValues: content ? [{ value: landingPage }] : ['20260901', 'google', 'cpc', '101', '(not set)', landingPage, 'mobile'].map((value) => ({ value })),
           metricValues: input.metrics.map(({ name }) => ({ value: values[name] })),
         })), rowCount: options.empty ? 0 : content ? 2 : 1,

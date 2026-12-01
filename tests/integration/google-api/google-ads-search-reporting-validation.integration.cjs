@@ -159,6 +159,47 @@ const validationContext = (datasetType, body, overrides = {}) => {
     assert.equal(missing.validation_status, 'INVALID_SCHEMA', `${datasetType} missing v3 field must fail`);
   }
 
+  const normalizers = {
+    CAMPAIGN_PERFORMANCE: load('main/sources/google-ads/campaigns-adapter.js').normalizeCampaignPerformanceRows,
+    AD_GROUP_PERFORMANCE: load('main/sources/google-ads/ad-groups-adapter.js').normalizeAdGroupPerformanceRows,
+    KEYWORD_PERFORMANCE: load('main/sources/google-ads/keywords-adapter.js').normalizeKeywordPerformanceRows,
+  };
+  for (const [dataset, normalize] of Object.entries(normalizers)) {
+    const row = structuredClone(rowsByDataset[dataset]);
+    row.metrics.conversions = null;
+    delete row.metrics.conversionsValue;
+    const normalized = normalize([row], 2)[0];
+    assert.equal(normalized.impressions, 0, 'observed zero must remain zero');
+    assert.equal(normalized.conversions, null, 'explicit provider null must remain null');
+    assert.equal(normalized.conversions_value, null, 'missing value must not become zero');
+    const unavailable = dataset === 'CAMPAIGN_PERFORMANCE' ? ['conversions_value_per_cost']
+      : dataset === 'AD_GROUP_PERFORMANCE' ? ['conversions_value_per_cost', 'search_budget_lost_impression_share', 'search_click_share']
+        : ['search_budget_lost_impression_share'];
+    for (const field of unavailable) assert.equal(normalized[field], null, `${dataset} unavailable ${field}`);
+    const v2 = validationContext(dataset, [{ results: [row] }]);
+    const before = fs.readFileSync(v2.absolute_path);
+    assert.equal((await validator.validate(v2)).validation_status, 'VALID');
+    assert.deepEqual(fs.readFileSync(v2.absolute_path), before, 'validation must not rewrite native presence evidence');
+    const native = JSON.parse(before)[0].results[0].metrics;
+    assert.equal(Object.hasOwn(native, 'conversionsValue'), false);
+    assert.equal(Object.hasOwn(native, 'conversions'), true);
+    assert.equal(native.conversions, null);
+    assert.equal(native.impressions, '0');
+
+    // Historical observations remain readable; new query availability never blanks old raw values.
+    Object.assign(row.metrics, { conversionsValuePerCost: '0', searchBudgetLostImpressionShare: '0.2', searchClickShare: '0.3' });
+    for (const version of [1, 2]) {
+      const historical = validationContext(dataset, [{ results: [row] }]);
+      historical.source_context = { ...historical.source_context, dataset_schema_version: version };
+      historical.job.source_context = historical.source_context;
+      assert.equal((await validator.validate(historical)).validation_status, 'VALID');
+      const preserved = normalize([row], version)[0];
+      assert.equal(preserved.conversions_value_per_cost, 0);
+      assert.equal(preserved.search_budget_lost_impression_share, 0.2);
+      assert.equal(preserved.search_click_share, 0.3);
+    }
+  }
+
   const noData = await validator.validate(validationContext(
     'CAMPAIGN_PERFORMANCE',
     [{ results: [] }, {}],
@@ -273,7 +314,7 @@ const validationContext = (datasetType, body, overrides = {}) => {
     },
   });
   const reportingSource = runtime.source_registry.get('google-ads-search-reporting');
-  assert.deepEqual([...reportingSource.datasetTypes], Object.keys(rowsByDataset));
+  assert.deepEqual([...reportingSource.datasetTypes], [...Object.keys(rowsByDataset), 'ACTION_CONVERSIONS_CAMPAIGN', 'ACTION_CONVERSIONS_AD_GROUP', 'ACTION_CONVERSIONS_KEYWORD']);
   assert.equal(
     runtime.validator_registry.get('google-ads-search-reporting').constructor.name,
     'GoogleAdsSearchReportingValidator',

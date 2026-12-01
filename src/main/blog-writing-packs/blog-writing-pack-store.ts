@@ -382,6 +382,19 @@ export class BlogWritingPackStore {
     }
   }
 
+  async listDrafts(workspace_id: string): Promise<BlogWritingPackV2Draft[]> {
+    if (!await exists(this.root)) return [];
+    const drafts: BlogWritingPackV2Draft[] = [];
+    for (const entry of await readdir(this.root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      try {
+        const draft = await this.readDraft(entry.name);
+        if (draft.workspace_id === workspace_id) drafts.push(draft);
+      } catch { /* V1 packages, publications and invalid directories are not editable drafts. */ }
+    }
+    return drafts.sort((a, b) => b.created_at.localeCompare(a.created_at) || a.package_id.localeCompare(b.package_id));
+  }
+
   async readDraft(package_id: string): Promise<BlogWritingPackV2Draft> {
     const packageId = safeSegment(package_id, 'draft package_id');
     return this.validateDraft(inside(this.root, packageId, 'draft'), packageId);
@@ -432,6 +445,19 @@ export class BlogWritingPackStore {
         await rm(lock, { recursive: true, force: true }).catch((): void => {});
       }
     }
+  }
+
+  async listJsonV2(workspace_id: string, draft_id: string): Promise<PublishedBlogWritingPackV2[]> {
+    if (!await exists(this.root)) return [];
+    const publications: PublishedBlogWritingPackV2[] = [];
+    for (const entry of await readdir(this.root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      try {
+        const publication = await this.readJsonV2(entry.name);
+        if (publication.manifest.workspace_id === workspace_id && publication.manifest.draft_id === draft_id) publications.push(publication);
+      } catch { /* Only verified existing publications are offered for file access. */ }
+    }
+    return publications.sort((a, b) => b.manifest.created_at.localeCompare(a.manifest.created_at) || a.manifest.package_id.localeCompare(b.manifest.package_id));
   }
 
   async readJsonV2(package_id: string): Promise<PublishedBlogWritingPackV2> {

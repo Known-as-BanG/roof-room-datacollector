@@ -1,5 +1,6 @@
 import type { BlogWritingPackV2Draft } from '../../shared/blog-writing-pack-v2-draft';
 import { parseSerpApiResponseAcquisition } from '../sources/serpapi/serpapi-parser';
+import { snapshotBlogWritingPackV2Requirements } from './blog-writing-pack-v2-requirements';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -20,6 +21,7 @@ export const parseBlogWritingPackV2Draft = (value: unknown): BlogWritingPackV2Dr
     || !exactKeys(value, [
       'draft_version', 'recipe_id', 'recipe_version', 'package_id', 'workspace_id',
       'created_at', 'application_version', 'state', 'readiness_status', 'selected_evidence',
+      ...(Object.hasOwn(value, 'requirements') ? ['requirements'] : []),
     ])
     || value.draft_version !== 1 || value.recipe_id !== 'BLOG_WRITING_PACK'
     || value.recipe_version !== 2 || value.state !== 'DRAFT'
@@ -29,6 +31,8 @@ export const parseBlogWritingPackV2Draft = (value: unknown): BlogWritingPackV2Dr
     || !nonemptyText(value.created_at) || !Number.isFinite(Date.parse(value.created_at))
     || !Array.isArray(value.selected_evidence) || value.selected_evidence.length === 0
   ) throw new Error('Blog v2 draft identity or unevaluated state is invalid.');
+
+  if (Object.hasOwn(value, 'requirements')) snapshotBlogWritingPackV2Requirements(value.requirements);
 
   const seen = new Set<string>();
   for (const evidence of value.selected_evidence) {

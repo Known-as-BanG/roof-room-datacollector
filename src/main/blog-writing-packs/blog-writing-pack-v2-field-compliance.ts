@@ -26,6 +26,7 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
   publication?: BlogV2Representations;
   publication_issues?: Array<{ code: BlogWritingPackV2BlockerCode; requirement_id: string; actual: string }>;
   publication_time_context?: Record<string, unknown>;
+  covered_terms?: string[];
 } => {
   let rows: Array<Record<string, unknown>>;
   let presence: Array<Record<string, boolean>>;
@@ -46,6 +47,7 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
   let publication_issues: Array<{ code: BlogWritingPackV2BlockerCode; requirement_id: string; actual: string }> = [];
   let gsc_date_coverage: ReturnType<typeof inspectGscQueryPageFields>['gsc_date_coverage'] | undefined;
   let publication_time_context: Record<string, unknown> | undefined;
+  let covered_terms: string[] | undefined;
   if (source_id === 'google-ads-search-terms') {
     const inspected = inspectSearchTermsFields(body, requested_context, publication_at);
     derivations = inspected.derivations;
@@ -76,6 +78,8 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
     presence = inspected.presence.map((row) => ({ ...row, keyword: row.returned_keyword, average_monthly_searches: row.avg_monthly_searches }));
     fields = ['keyword', 'average_monthly_searches', 'competition', 'top_of_page_bid_low', 'top_of_page_bid_high'];
     limitations = inspected.limitations;
+    covered_terms = [...new Set(inspected.rows.flatMap((row) => source_id === 'google-keyword-planner'
+      ? row.matched_requested_keywords ?? [] : row.returned_keyword === null ? [] : [row.returned_keyword]))];
   } else if (source_id === 'ikas-products') {
     if (!(body instanceof Uint8Array)) throw new Error('İkas inspection requires accepted workbook bytes.');
     const inspected = inspectIkasProductsFields(body, requested_context);
@@ -121,6 +125,7 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
     serp_missing_observations = inspected.missing_observations;
     serp_freshness = inspected.freshness;
     serp_issues = inspected.issues;
+    covered_terms = [...new Set(inspected.rows.map((row) => row.query))];
   } else if (source_id === 'google-analytics-4') {
     if (!(body instanceof Uint8Array)) throw new Error('GA4 inspection requires accepted bundle bytes.');
     const inspected = inspectGoogleAnalytics4ContentFields(body, requested_context, reference_at, publication_at === undefined ? 'DRAFT_CREATED_AT' : 'PACKAGE_CREATED_AT');
@@ -128,7 +133,8 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
     rows = inspected.rows;
     presence = inspected.presence;
     unresolved_observations = inspected.unresolved_observations;
-    fields = ['landing_page', 'sessions', 'users', 'engaged_sessions', 'engagement_rate', 'average_engagement_time', 'key_events'];
+    fields = ['landing_page', 'sessions', 'total_users', 'engaged_sessions', 'engagement_rate', 'user_engagement_duration',
+      'key_events', 'users', 'average_engagement_time'];
     unsupported_fields = inspected.unsupported_fields;
     ga4_context = inspected.context;
     ga4_issues = inspected.issues;
@@ -140,6 +146,7 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
       period_start: row.period_start, temporal_dimension: parsed.temporal_dimension,
       category_label: parsed.category_label, query: value.query,
       geography_label: value.geography_label, relative_interest: value.relative_interest,
+      relative_interest_bound: value.relative_interest_bound ?? null,
     })));
     presence = rows.map(() => ({}));
     fields = [];
@@ -154,6 +161,7 @@ export const inspectBlogWritingPackV2Fields = (source_id: string, body: unknown,
     return normalized;
   });
   return { status: 'SUPPORTED', rows, limitations, publication_issues, publication_time_context,
+    ...(covered_terms === undefined ? {} : { covered_terms }),
     ...(gsc_date_coverage ? { gsc_date_coverage } : {}),
     publication: { normalized: { implementation: `${source_id}:blog-field-normalization-v1`, rows: normalizedRows },
       derived: { rows: derivedRows, transformations: Object.entries(derivations).map(([field, definition]) => ({ field, ...definition })) } },

@@ -565,6 +565,8 @@ export class CollectionOrchestrator {
           job.query_group_id,
         requested_configuration:
           run.requested_configuration,
+        configuration_snapshot:
+          run.configuration_snapshot,
         source_context:
           job.source_context,
       });

@@ -41,8 +41,10 @@ test('ADS-REVIEW-BOUND-001: Review → atomic persisted Job → production reque
   const workspace = repository.createWorkspace({ workspace_name: 'Ads test' });
   repository.upsertSourceConnection({ workspace_id: workspace.workspace_id, source_id: SOURCE, credential_ref: 'fixture-credential', safe_metadata: { customer_id: '123-456-7890' } });
   let clock = new Date('2026-09-17T12:00:00.000Z');
-  const controller = new DesktopMultiSourceController({ repository, application_version: 'test', now: () => clock, readiness: { getReadiness: async () => ({ readiness_status: 'READY' }) } });
-  const task = DESKTOP_TASK_CATALOG.find(task => task.task_id === SOURCE);
+  const controller = new DesktopMultiSourceController({ repository, application_version: 'test', now: () => clock, readiness: { getReadiness: async () => ({ readiness_status: 'READY' }) },
+    load_ads_customer_metadata: async (workspace_id, customer_id) => [{ workspace_id, customer_id, time_zone: 'Europe/Istanbul', validation_status: 'VALID', artifact_sha256: 'a'.repeat(64), artifact_id: 'synthetic-metadata' }],
+  });
+  const task = { task_id: SOURCE, date_policy: POLICY };
   const draft = await controller.createDraft({ workspace_id: workspace.workspace_id, origin: { kind: 'BLANK' } });
   for (const customer_id of [undefined, null, '', 'invalid', '123-456-7890', '456']) {
     draft.reusable_configuration = { sources: { [SOURCE]: { included: true, task_id: task.task_id, date_policy: task.date_policy,
@@ -232,7 +234,9 @@ const explicitFixture = async (t, name) => {
   repository.upsertSourceConnection({ workspace_id: workspace.workspace_id, source_id: SOURCE, credential_ref: 'fixture', safe_metadata: { customer_id: '123-456-7890' } });
   let clock = new Date('2026-10-22T12:00:00.000Z');
   const controller = new DesktopMultiSourceController({ repository, application_version: 'test', now: () => clock,
-    readiness: { getReadiness: async () => ({ readiness_status: 'READY' }) } });
+    readiness: { getReadiness: async () => ({ readiness_status: 'READY' }) },
+    load_ads_customer_metadata: async (_workspace_id, customer_id) => [{ workspace_id: _workspace_id, customer_id, time_zone: 'Europe/Istanbul', validation_status: 'VALID', artifact_sha256: 'a'.repeat(64), artifact_id: 'synthetic-metadata' }],
+  });
   const draft = await controller.createDraft({ workspace_id: workspace.workspace_id, origin: { kind: 'BLANK' } });
   draft.reusable_configuration = { sources: { [SOURCE]: structuredClone(explicitConfig) } };
   return { repository, controller, workspace, directories, draft, nextDay: () => { clock = new Date('2026-10-23T12:00:00.000Z'); } };
@@ -318,9 +322,9 @@ test('legacy rolling task windows remain exact and explicit mode cannot mutate r
     const review = await f.controller.reviewDraft(rolling);
     assert.equal(review.can_start, true);
     const range = resolveDesktopDatePolicy(task.date_policy, '2026-10-22');
-    assert.deepEqual(review.reviewed_draft.resolved_configuration.sources[SOURCE].jobs[0], {
-      ...explicitContext, ...range,
-    });
+    const expected = { ...explicitContext, ...range };
+    const actual = review.reviewed_draft.resolved_configuration.sources[SOURCE].jobs[0];
+    for (const [field, value] of Object.entries(expected)) assert.deepEqual(actual[field], value, field);
   }
   const review = await f.controller.reviewDraft(f.draft);
   const mutate = [

@@ -1,7 +1,7 @@
 import type { CollectingDataSourceModule, SourceCollectionContext, SourceCollectionResult } from '../../../shared/collection';
 import type { SourceCapabilities, SourceReadinessResult } from '../../../shared/source';
 import { IKAS_PRODUCTS_SOURCE_ID } from '../../../shared/ikas-products';
-import { readFileImportEvidence } from '../file-import/file-import-evidence';
+import { isUnchangedFileImport, readFileImportEvidence } from '../file-import/file-import-evidence';
 import { ikasProductsContextFromCollection } from './ikas-products-request';
 
 export class IkasProductsSource implements CollectingDataSourceModule {
@@ -20,6 +20,9 @@ export class IkasProductsSource implements CollectingDataSourceModule {
     }
     try {
       const evidence = await readFileImportEvidence(jobContext.file_path);
+      if (!isUnchangedFileImport(evidence.bytes, jobContext.file_evidence)) {
+        return { result_type: 'FAILED', error_code: 'FILE_CHANGED_AFTER_REVIEW', message: 'The İkas Products file changed after Review; Review again before Start.' };
+      }
       return { result_type: 'ARTIFACT_PRODUCED', preferred_filename: 'ikas-products.xlsx', media_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: evidence.bytes };
     } catch (error) { return { result_type: 'FAILED', error_code: 'FILE_READ_FAILED', message: error instanceof Error ? error.message : 'Unable to read İkas Products file.' }; }
   }

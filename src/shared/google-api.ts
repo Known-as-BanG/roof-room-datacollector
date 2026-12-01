@@ -1,5 +1,7 @@
 export const GSC_QUERY_PAGE_SOURCE_ID = 'google-search-console-query-page';
 export const GSC_QUERY_SOURCE_ID = 'google-search-console-query';
+export const GSC_FINALITY_DISCOVERY_TASK = 'gsc-finality-discovery';
+export const GSC_FINALIZED_REPORTS_TASK = 'gsc-finalized-current-28-days';
 export const GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID = 'google-ads-search-terms';
 export const GOOGLE_KEYWORD_PLANNER_SOURCE_ID = 'google-keyword-planner';
 export const GOOGLE_KEYWORD_PLANNER_CSV_SOURCE_ID = 'google-keyword-planner-csv';

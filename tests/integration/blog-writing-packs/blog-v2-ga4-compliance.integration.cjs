@@ -32,6 +32,34 @@ const windowEvidence=(start_date='2026-09-17',end_date='2026-10-14',timezone='Eu
   return {raw,ctx:{...context(),start_date,end_date},requirements:{...profile(),ga4_requested_dates:{start_date,end_date}}};
 };
 
+test('current Blog requirements check native total users and duration independently of compatibility fields',async()=>{
+  const raw=metricBundle();const before=JSON.stringify(raw);const inspected=inspectGa4(raw);
+  for(const [name,value] of [['total_users',17],['user_engagement_duration',125.5]]){
+    assert.equal(field(inspected,name)?.status,'OBSERVED',name);
+    assert.equal(inspected.rows[0][name],value);
+  }
+  assert.deepEqual(inspected.ga4_context.metric_provenance.total_users,{origin:'PROVIDER_METRIC',metric:'totalUsers'});
+  assert.equal(inspected.rows[0].users,17);
+  assert.equal(inspected.rows[0].average_engagement_time,25.1);
+  assert.equal(inspected.publication.normalized.rows[0].total_users,17);
+  assert.equal(inspected.publication.normalized.rows[0].user_engagement_duration,125.5);
+  assert.equal(JSON.stringify(raw),before);
+  for(const [index,name] of [[11,'total_users'],[12,'user_engagement_duration']]){
+    for(const [cell,status,value] of [[{},'ABSENT',null],[{value:null},'NULL',null],[{value:'0'},'OBSERVED',0]]){
+      const body=metricBundle();const page=JSON.parse(body.pages[0].raw_body_text);
+      page.rows[0].metricValues[index]=cell;body.pages[0].raw_body_text=JSON.stringify(page);
+      const result=inspectGa4(body);
+      assert.equal(field(result,name)?.status,status,name);
+      assert.equal(result.rows[0][name],value);
+      if(status==='ABSENT')assert.ok(has((await evaluate(body)).result,'FIELD_ABSENT',name));
+    }
+    const legacy=inspectGa4(bundle());
+    assert.equal(field(legacy,name)?.status,'UNSUPPORTED');
+    assert.equal(Object.hasOwn(legacy.rows[0],name),false);
+    assert.ok(has((await evaluate(bundle())).result,'SOURCE_CHANGE_REQUIRED',name));
+  }
+});
+
 test('property-calendar window excludes today through month/year/leap/DST and UTC-midnight boundaries',()=>{
   for(const [instant,timezone,start_date,end_date] of [
     ['2026-10-15T12:00:00.000Z','Europe/Istanbul','2026-09-17','2026-10-14'],
@@ -132,6 +160,7 @@ test('new Content metrics map totalUsers and derive seconds per session without 
   assert.equal(field(inspected,'users').status,'OBSERVED');
   assert.equal(field(inspected,'average_engagement_time').status,'OBSERVED');
   assert.deepEqual(inspected.ga4_context.metric_provenance,{
+    total_users:{origin:'PROVIDER_METRIC',metric:'totalUsers'},
     users:{origin:'PROVIDER_METRIC_ALIAS',metric:'totalUsers'},
     user_engagement_duration:{origin:'PROVIDER_METRIC',metric:'userEngagementDuration',unit:'seconds'},
     average_engagement_time:{origin:'DERIVED',expression:'userEngagementDuration / sessions',unit:'seconds'},
@@ -237,8 +266,9 @@ test('new metric normalization keeps every paginated row and preserves the place
 test('A: actual Content Performance preserves native landingPage text, page-level metrics and provider metadata',async()=>{
   const inspected=inspectGa4();assert.equal(inspected.status,'SUPPORTED');
   assert.equal(inspected.rows[0].landing_page,'/synthetic?campaign=observed');
-  assert.equal(field(inspected,'landing_page').status,'OBSERVED');assert.equal(inspected.fields.length,7);
-  const {metric_provenance: _metricProvenance,...requestContext}=inspected.ga4_context;
+  assert.equal(field(inspected,'landing_page').status,'OBSERVED');assert.equal(inspected.fields.length,9);
+  const {metric_provenance: metricProvenance,...requestContext}=inspected.ga4_context;
+  assert.deepEqual(metricProvenance.total_users,{origin:'PROVIDER_METRIC',metric:'totalUsers'});
   assert.deepEqual(requestContext,{property_id:'123456789',requested_start_date:'2026-09-01',requested_end_date:'2026-09-28',
     dimension_headers:['landingPage'],metric_headers:page().metricHeaders.map((h)=>h.name),provider_metadata:{currency_code:'TRY',time_zone:'Europe/Istanbul'}});
   const {result}=await evaluate();assert.equal(result.field_checks[0].row_count,1);

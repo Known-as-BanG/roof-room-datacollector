@@ -447,6 +447,71 @@ A claimed Release 1.0 capability is complete only when the relevant implementati
 
 Unsupported or unverified modes must fail visibly.
 
+### Collector v1 — Definition of Done
+
+Collector v1 is functionally **DONE** when all seven criteria are demonstrated for
+the agreed supported acquisition and delivery scope:
+
+1. **Collection:** A user selects a Workspace and supported source/dataset or saved
+   preset, reviews provider-specific inputs and starts a Run through an implemented,
+   authorized acquisition path.
+2. **Evidence preservation:** Actual provider responses or native source files
+   remain attributable to Workspace, Source, Dataset, Run, Job, Attempt, Artifact
+   and Validation. Requested values are not observations; missing is not zero.
+3. **Run-scoped export:** Eligible evidence from one selected Run exports without
+   automatically combining unrelated Runs. Blog and Ads Runs have separate delivery
+   folders; one Run may contain several source-specific raw files.
+4. **Export destination:** Every general Run export invocation offers native
+   parent-directory selection and creates an identifiable Run-specific child.
+   Cancellation creates no export; existing output is not silently overwritten;
+   unsafe destinations fail safely; canonical raw evidence remains unchanged.
+5. **Integrity and truthful outcomes:** Exported native raw bytes have verified
+   integrity and provenance. Manifests distinguish collected evidence from
+   unavailable, missing, failed, partial, NO_DATA and LOW_DATA outcomes where
+   applicable. Export completion never fabricates complete source coverage.
+6. **Verification:** Relevant focused deterministic checks and affected regressions
+   pass. The actual packaged Electron collection/export boundary is verified where
+   required for this milestone, including destination selection, cancellation,
+   separate Run folders and integrity. Existing supported behavior does not regress.
+7. **Downstream usability:** Delivered files support manual import into ChatGPT
+   Projects. RoofRoom performs no LLM analysis, strategy, scoring, recommendations
+   or automatic ChatGPT upload.
+
+This is a fixed functional delivery milestone, not a requirement for perfect
+implementation or unlimited source coverage. These are acceptance criteria, not
+a claim that the current application satisfies them. Current status belongs in
+`PROJECT_HANDOFF.md`; verification depth remains in `TEST_STRATEGY.md`.
+
+Record evidence states distinctly for each claimed capability:
+
+- **PLANNED:** Approved requirement; behavior is not implemented.
+- **IMPLEMENTED:** Required behavior exists in the relevant code.
+- **DETERMINISTICALLY VERIFIED:** Relevant tests passed against that implementation.
+- **RUNTIME / PACKAGED VERIFIED:** Applicable actual desktop/package behavior passed.
+- **LIVE-PROVIDER VERIFIED:** Separately authorized real source acquisition passed.
+- **DELIVERY VERIFIED:** Claimed end-to-end delivered files, integrity, provenance
+  and outcomes were independently verified.
+
+Claim only the state demonstrated by available evidence. Functional implementation
+does not establish live-provider acceptance; deterministic tests do not establish
+packaged behavior. Missing live-provider permission or authorization is a separate
+acceptance gap: stop at the demonstrated level rather than repeat speculative
+coding. An unmet mandatory milestone criterion still prevents declaring it DONE.
+
+#### Explicit non-goals for Collector v1 completion
+
+New Semrush acquisition, direct İkas API acquisition, additional unapproved
+sources/datasets, complete specialized Blog v2 seven-family delivery, additional
+Ads package requirements and new fixed date-window task variants are not automatic
+completion prerequisites. Neither are automatic ChatGPT integration, AI analysis
+or recommendations, arbitrary UI polish, repository-wide refactoring, further code
+reduction without an actual defect or approved cleanup task, or live-provider/
+packaged verification unrelated to the claimed milestone.
+
+Any separately approved work retains its own scope. All previously approved
+specialized Blog/Ads contracts, source semantics and historical compatibility
+remain intact; this milestone does not delete or relax them.
+
 ---
 
 ## 16. Authority routing

@@ -11,8 +11,11 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 npx tsc \
   src/main/app/desktop-multisource-controller.ts \
   src/main/app/production-collection-runtime.ts \
+  src/main/app/desktop-execution-service.ts \
+  src/main/app/desktop-ikas-snapshot-ipc.ts \
   src/main/storage/database.ts \
   src/main/storage/state-repository.ts \
+  src/main/blog-writing-packs/*.ts \
   --rootDir src \
   --outDir "$TMP_ROOT/build" \
   --module commonjs \

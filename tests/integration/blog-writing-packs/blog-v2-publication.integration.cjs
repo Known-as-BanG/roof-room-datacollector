@@ -211,7 +211,15 @@ test('collected account observations survive native validation, accepted loading
   const requirements = structuredClone(BLOG_WRITING_PACK_V2_CURRENT_REQUIREMENTS);
   requirements.ads_requested_dates = { start_date: '2026-09-08', end_date: '2026-10-07' };
   const result = await f.evaluate(requirements, at, 'PUBLICATION');
-  assert.equal(result.datasets[0].coverage_status, 'SATISFIED');
+  assert.equal(result.datasets[0].coverage_status, 'BLOCKED');
+  // Valid acquisition scope/calendar is evidence, not downstream approval of
+  // this account, campaign population or filter policy.
+  assert.deepEqual(result.blockers.filter((issue) => issue.dataset_type === 'SEARCH_TERMS')
+    .map((issue) => [issue.code, issue.requirement_id]).sort(), [
+    ['DECISION_REQUIRED', 'approved_account'],
+    ['DECISION_REQUIRED', 'campaign_ad_group_scope'],
+    ['DECISION_REQUIRED', 'search_terms_filter_scope'],
+  ]);
   const observed = result.field_checks[0].publication_time_context;
   assert.deepEqual(observed.observed_time_zones, ['Europe/Istanbul']);
   assert.equal(observed.requested_date_start, '2026-09-08');
@@ -578,12 +586,18 @@ test('GSC source acquires a separate final date response with real receipt time 
   }, () => new Date(dates.response_received_at));
   const result = await source.collect({ source_context: { site_url: 'sc-domain:example.test', requested_date_start: '2026-09-01', requested_date_end: '2026-09-28' } });
   assert.equal(result.result_type, 'ARTIFACT_PRODUCED');
-  assert.equal(requests.length, 2);
-  assert.deepEqual(requests.map((request) => request.body.dimensions), [['query', 'page'], ['date']]);
-  assert.equal(requests[1].body.dataState, 'final');
-  assert.equal(requests[1].body.type, 'web');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests.map((request) => request.body.dimensions), [['date'], ['date'], ['query', 'page']]);
+  assert.equal(requests[0].body.dataState, 'final');
+  assert.equal(requests[0].body.type, 'web');
   assert.deepEqual(JSON.parse(Buffer.from(result.bytes).toString()), [queryPage]);
-  assert.deepEqual(result.acquisition_metadata.gsc_date_coverage, dates);
+  const coverage = result.acquisition_metadata.gsc_date_coverage;
+  const { finality_probe, query_page_request_started_at, query_page_request_started_at_origin, ...legacy } = coverage;
+  assert.deepEqual({ ...legacy, schema_version: 1 }, dates);
+  assert.equal(query_page_request_started_at, dates.response_received_at);
+  assert.equal(query_page_request_started_at_origin, 'COLLECTOR_OBSERVED_REQUEST_START');
+  assert.equal(finality_probe.request.data_state, 'all');
+  assert.deepEqual(finality_probe.raw_response, dates.raw_response);
 });
 
 for (const [label, mutate, expected] of [
@@ -707,4 +721,35 @@ test('synthetic JSON storage preserves bound GSC companion metadata bytes and re
   assert.deepEqual(fs.readFileSync(file), s.files.find((item) => item.reference.relative_path === member.acquisition_metadata.relative_path).bytes);
   fs.appendFileSync(file, ' ');
   await assert.rejects(s.f.store.readJsonV2('json-package'), /integrity|size|hash/i);
+});
+
+test('publication rejects changed frozen requirements before staging raw evidence', async () => {
+  const f = fixture();
+  const requirements = { ...syntheticRequirements(), keyword_planner_keywords: ['synthetic'], serp_queries: null };
+  await f.persist([f.add('kwp', ...families[2])], undefined, requirements);
+  const before = fs.readFileSync(path.join(f.root, 'packages', 'draft', 'BLOG_DRAFT.json'));
+  const changed = structuredClone(requirements); changed.keyword_planner_keywords = ['replacement'];
+  let enteredPublication = false;
+  await assert.rejects(publishBlogWritingPackV2({ package_id: 'changed-policy', draft_id: 'draft', workspace_id: 'workspace_one',
+    application_version: 'test', requirements: changed }, { repository: f.repository, loader: f.loader, store: {
+      readDraft: (id) => f.store.readDraft(id),
+      publishJsonV2: (...args) => { enteredPublication = true; return f.store.publishJsonV2(...args); },
+    } }), /frozen.*requirements|requirements.*frozen/i);
+  assert.equal(enteredPublication, false);
+  assert.deepEqual(fs.readFileSync(path.join(f.root, 'packages', 'draft', 'BLOG_DRAFT.json')), before);
+  assert.equal(fs.existsSync(path.join(f.root, 'packages', 'changed-policy')), false);
+});
+
+test('real publication preserves frozen requirements and observed coverage while other gaps block delivery', async () => {
+  const f = fixture(); const requirements = { ...syntheticRequirements(), keyword_planner_keywords: ['synthetic'], serp_queries: ['synthetic query'] };
+  const draft = await f.persist([f.add('kwp', ...families[2]), f.add('serp', ...families[5])], undefined, requirements);
+  const result = await publishBlogWritingPackV2({ package_id: 'blocked-policy', draft_id: 'draft', workspace_id: 'workspace_one',
+    application_version: 'test', requirements }, { store: f.store, repository: f.repository, loader: f.loader, now: () => new Date(draft.created_at) });
+  assert.equal(result.status, 'BLOCKED');
+  assert.deepEqual(result.readiness.requirements, draft.requirements);
+  assert.equal(result.readiness.datasets.find((item) => item.dataset_type === 'KEYWORD_HISTORICAL_METRICS').required_set_coverage.status, 'SATISFIED');
+  assert.equal(result.readiness.datasets.find((item) => item.dataset_type === 'GOOGLE_SERP').required_set_coverage.status, 'SATISFIED');
+  assert.ok(result.readiness.blockers.some((b) => b.requirement_id === 'keyword_planner_calendar_context'));
+  assert.equal(fs.existsSync(path.join(f.root, 'packages', 'blocked-policy')), false);
+  assert.deepEqual(await f.store.readDraft('draft'), draft);
 });

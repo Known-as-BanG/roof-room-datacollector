@@ -6,6 +6,7 @@ import type { GoogleAdsSearchReportingJobContext } from '../../../shared/google-
 import type { GoogleAdsSearchReportingDatasetDescriptor } from './search-reporting-source';
 
 const SEARCH_TERM_FIELDS = [
+  'customer.currency_code',
   'search_term_view.search_term',
   'search_term_view.status',
   'campaign.id',
@@ -102,6 +103,11 @@ export const resolveSearchTermsDateRange = (
 
 export const buildSearchTermsQuery = (context: SourceCollectionContext): string => {
   const request = context.source_context;
+  if (request?.window_task_id !== undefined && (typeof request.window_task_id !== 'string'
+    || !/^google-ads-search-terms-(?:7|30)-days$/u.test(request.window_task_id)
+    || context.job_key !== request.window_task_id)) {
+    throw new Error('Growth Search Terms window identity does not match its Job.');
+  }
   if (context.source_id !== GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID
     || request?.source_id !== GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID
     || request.task_id !== GOOGLE_ADS_SEARCH_TERMS_SOURCE_ID

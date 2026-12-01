@@ -74,6 +74,7 @@ async function main() {
       }),
     ];
 
+    responses.push(pageResponse({ raw: '{"rowCount":0,"rows":[]}', rowCount: 0, rows: [] }));
     const requester = async (request) => {
       calls.push(structuredClone(request));
       const response = responses.shift();
@@ -88,7 +89,7 @@ async function main() {
       end_date: '2026-07-31',
     }, requester);
 
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
 
     assert.equal(
       calls[0].url,
@@ -113,9 +114,6 @@ async function main() {
       { name: 'checkouts' },
       { name: 'ecommercePurchases' },
       { name: 'transactions' },
-      { name: 'purchaseRevenue' },
-      { name: 'totalUsers' },
-      { name: 'userEngagementDuration' },
     ]);
 
     assert.equal(calls[0].body.limit, 250000);
@@ -131,26 +129,33 @@ async function main() {
     );
 
     assert.deepEqual(result, {
-      bundle_schema_version: 2,
+      bundle_schema_version: 3,
       dataset_type: 'GA4_CONTENT_PERFORMANCE',
       request: {
         property_id: '123456789',
         start_date: '2026-07-01',
         end_date: '2026-07-31',
         limit: 250000,
+        metric_groups: [calls[0].body.metrics.map(m => m.name), ['purchaseRevenue','totalUsers','userEngagementDuration']],
       },
+      acquisition: { status: 'COMPLETE' },
       pages: [
         {
           offset: 0,
+          metric_group_index: 0,
           raw_body_text: raw1,
         },
         {
           offset: 250000,
+          metric_group_index: 0,
           raw_body_text: raw2,
         },
+        { metric_group_index: 1, offset: 0, raw_body_text: '{"rowCount":0,"rows":[]}' },
       ],
     });
 
+    assert.deepEqual(calls[2].body, { ...calls[0].body, offset: 0,
+      metrics: ['purchaseRevenue','totalUsers','userEngagementDuration'].map(name=>({name})) });
     assert.notEqual(
       result.pages[0].raw_body_text,
       JSON.stringify({

@@ -242,6 +242,27 @@ const customerTrackingRow = {
   assert.equal(row.campaign_status, 'REMOVED');
 }
 
+/* Biddable observation semantics for both goal datasets */
+for (const [providerRow, field, normalize] of [
+  [customerConversionGoalRow, 'customerConversionGoal', normalizeCustomerConversionGoalRows],
+  [campaignConversionGoalRow, 'campaignConversionGoal', normalizeCampaignConversionGoalRows],
+]) {
+  for (const value of [undefined, null, false, true]) {
+    const input = clone(providerRow);
+    if (value === undefined) delete input[field].biddable;
+    else input[field].biddable = value;
+    const original = structuredClone(input);
+    assert.equal(normalize([input])[0].biddable, value ?? null,
+      `${field}: missing evidence must not become observed false.`);
+    assert.deepEqual(input, original, 'Normalization must not rewrite native provider rows.');
+  }
+  for (const value of [0, 1, 'false', {}, []]) {
+    const input = clone(providerRow);
+    input[field].biddable = value;
+    mustThrow(() => normalize([input]), `${field}: an observed non-boolean remains invalid.`);
+  }
+}
+
 /* Custom conversion goal */
 {
   const row = normalizeCustomConversionGoalRows([customConversionGoalRow])[0];
@@ -397,13 +418,6 @@ mustThrow(
     'Customer conversion goal must reject missing category.',
   );
 
-  const missingBiddable = clone(customerConversionGoalRow);
-  delete missingBiddable.customerConversionGoal.biddable;
-
-  mustThrow(
-    () => normalizeCustomerConversionGoalRows([missingBiddable]),
-    'Customer conversion goal must reject missing biddable.',
-  );
 }
 
 /* Fail closed: campaign goal-config required semantics */
@@ -467,13 +481,6 @@ mustThrow(
     'Campaign conversion goal must reject missing campaign status.',
   );
 
-  const missingBiddable = clone(campaignConversionGoalRow);
-  delete missingBiddable.campaignConversionGoal.biddable;
-
-  mustThrow(
-    () => normalizeCampaignConversionGoalRows([missingBiddable]),
-    'Campaign conversion goal must reject missing biddable.',
-  );
 }
 
 /* Fail closed: custom-goal membership and identity */

@@ -40,7 +40,9 @@ export const normalizeSearchTermPerformanceRows = (
     const keyword = optionalReportingRecord(segments.keyword, 'segments.keyword');
     const keywordInfo = optionalReportingRecord(keyword.info, 'segments.keyword.info');
     const metrics = optionalReportingRecord(row.metrics, 'metrics');
+    const customer = optionalReportingRecord(row.customer, 'customer');
     return {
+      currency_code: reportingTextOrNull(customer.currencyCode, 'customer.currencyCode'),
       search_term: requireReportingText(searchTermView.searchTerm, 'searchTermView.searchTerm'),
       campaign_id: requireReportingText(campaign.id, 'campaign.id'),
       campaign_name: requireReportingText(campaign.name, 'campaign.name'),

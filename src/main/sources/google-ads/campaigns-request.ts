@@ -26,7 +26,6 @@ const CAMPAIGN_FIELDS = [
   'metrics.all_conversions_value',
   'metrics.conversions_from_interactions_rate',
   'metrics.cost_per_conversion',
-  'metrics.conversions_value_per_cost',
   'metrics.search_impression_share',
   'metrics.search_budget_lost_impression_share',
   'metrics.search_rank_lost_impression_share',

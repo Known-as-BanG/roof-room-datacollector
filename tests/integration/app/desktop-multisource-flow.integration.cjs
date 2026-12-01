@@ -2950,6 +2950,7 @@ async function main() {
           'NOT_CONFIGURED',
         readiness_status:
           'READY',
+        customer_id: null,
       },
       {
         source_id:

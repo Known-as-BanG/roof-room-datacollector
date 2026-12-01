@@ -9,6 +9,7 @@ import type {
 } from '../../../shared/run-job';
 import {
   requireAbsoluteFileImportPath,
+  requireFileImportIdentity,
 } from '../file-import/file-import-evidence';
 
 export const KEYWORD_PLANNER_CSV_TASK_ID =
@@ -22,6 +23,7 @@ export interface KeywordPlannerCsvJobContext {
   source_id: typeof GOOGLE_KEYWORD_PLANNER_CSV_SOURCE_ID;
   source_mode: typeof KEYWORD_PLANNER_CSV_SOURCE_MODE;
   file_path: string;
+  file_evidence?: { sha256: string; byte_size: number };
 }
 
 export const createKeywordPlannerCsvJobContext = (
@@ -50,6 +52,7 @@ export const createKeywordPlannerCsvJobContext = (
     );
   }
 
+  const identity = requireFileImportIdentity(context.file_evidence);
   return {
     task_id:
       KEYWORD_PLANNER_CSV_TASK_ID,
@@ -61,6 +64,7 @@ export const createKeywordPlannerCsvJobContext = (
       requireAbsoluteFileImportPath(
         context.file_path,
       ),
+    ...(identity === undefined ? {} : { file_evidence: identity }),
   };
 };
 
@@ -93,5 +97,6 @@ export const keywordPlannerCsvContextAsJson = (
     context.source_mode,
   file_path:
     context.file_path,
+  ...(context.file_evidence === undefined ? {} : { file_evidence: context.file_evidence }),
 });
 
